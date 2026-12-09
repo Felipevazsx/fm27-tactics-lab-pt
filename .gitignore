@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.pyd
+*.pkm
+*.fm
+*.fmf
+*.jsonl
+*.log
+/data/
+/vendor/
+catalog.json
+funcoes-atributos.json
