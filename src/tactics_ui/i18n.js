@@ -2,9 +2,18 @@
 // Translate presentation nodes only. Native IDs, control values, JSON, paths,
 // imported names, saved scenarios and logs retain their original bytes.
 window.FM27I18n = (() => {
- const dictionary = window.FM27English || {};
- const phrases = new RegExp(Object.keys(dictionary).sort((a,b)=>b.length-a.length).join('|'), 'g');
- const normalize = language => /^zh(?:[-_]|$)/i.test(language || '') ? 'zh-CN' : 'en';
+ // PT 2.0: Brazilian Portuguese catalogue (same keys as the English one).
+ let dictionary = window.FM27English || {};
+ let phrases = new RegExp(Object.keys(dictionary).sort((a,b)=>b.length-a.length).join('|'), 'g');
+ const normalize = language => /^zh(?:[-_]|$)/i.test(language || '') ? 'zh-CN' : /^pt(?:[-_]|$)/i.test(language || '') ? 'pt-BR' : 'en';
+ const translated = () => language === 'en' || language === 'pt-BR';
+ function useLanguage(value) {
+  language = value;
+  if (language === 'pt-BR' && window.FM27Portuguese) {
+   dictionary = Object.assign({}, window.FM27English || {}, window.FM27Portuguese);
+   phrases = new RegExp(Object.keys(dictionary).sort((a,b)=>b.length-a.length).join('|'), 'g');
+  }
+ }
  let language = normalize(navigator.language), observer;
  const ignored = 'script,style,pre,code,textarea,[contenteditable],[translate="no"],[data-i18n-skip]';
  const names = new Set();
@@ -26,7 +35,7 @@ window.FM27I18n = (() => {
   }
  }
  function translate(source, protectedNames = names) {
-  if (language !== 'en' || !/[\u3400-\u9fff]/.test(source)) return source;
+  if (!translated() || !/[\u3400-\u9fff]/.test(source)) return source;
   const held = [];
   let text = source;
   for (const name of [...protectedNames].sort((a,b)=>b.length-a.length)) {
@@ -40,11 +49,11 @@ window.FM27I18n = (() => {
    .replace(/\s+([,;:.!?])/g,'$1')
    .replace(/ {2,}/g,' ').trim()
    .replace(/\uE000(\d+)\uE001/g, (_, index) => held[Number(index)]);
-  text=text.replace(/^([a-z])/,(letter)=>letter.toUpperCase());
+  text=text.replace(/^([a-zà-ú])/,(letter)=>letter.toUpperCase());
   return (source.match(/^\s*/)[0])+text+(source.match(/\s*$/)[0]);
  }
  function project(root) {
-  if (language !== 'en') return;
+  if (!translated()) return;
   if (root.nodeType === 3) {
    if (!root.parentElement?.closest(ignored)) { const text=translate(root.data); if(text!==root.data)root.data=text; }
    return;
@@ -65,9 +74,9 @@ window.FM27I18n = (() => {
   observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','placeholder','aria-label']});
  }
  const ready = editorRequest('/api/locale')
-  .then(result=>{language=normalize(result.language);}).catch(()=>{}).then(()=>{
+  .then(result=>{useLanguage(normalize(result.language));}).catch(()=>{}).then(()=>{
    document.documentElement.lang=language;
-   if(language==='en'){
+   if(translated()){
     refreshNames();project(document.documentElement);
     observer=new MutationObserver(flush);
     observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','placeholder','aria-label']});

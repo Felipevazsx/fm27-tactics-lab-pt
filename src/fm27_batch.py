@@ -15,8 +15,11 @@ def resource_limits(logical_cpus,available_bytes):
     # 2494687 tests measured about 332 MiB private/host. Budget 1 GiB per
     # slot (including headroom), plus 2 GiB for the editor and other work.
     slots=max(1,(available_bytes-2*1024**3)//1024**3)
-    maximum=max(1,min(8,max(1,logical_cpus//2),slots))
-    return {'maximum':256,'recommended':min(4,maximum),'resource_suggested_maximum':maximum,
+    # PT 2.0: the old hard limit (256) let users pick 32 hosts, which made the
+    # original engine time out during activation. Cap at 16 and recommend
+    # what CPU and free RAM actually support (was always 4).
+    maximum=max(1,min(16,max(1,logical_cpus-2),slots))
+    return {'maximum':16,'recommended':max(1,min(maximum,max(1,logical_cpus//2))),'resource_suggested_maximum':maximum,
             'memory_budget_per_worker_mib':1024,'memory_reserve_mib':2048}
 
 
@@ -134,7 +137,7 @@ class BatchRunner:
                         episode=task['episode'];environment.update(FM27_EPISODE_TYPE=str(episode['type']),FM27_EPISODE_SIDE=str(episode['attacking_side']),FM27_EPISODE_SECONDS=str(episode['window_seconds']))
                     cancellation=MatchCancellation();command=self.command(task,path)
                     if cancellation.name:command+=['--cancel-event',cancellation.name]
-                    process=subprocess.Popen(command,cwd=self.root,env=environment,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    process=subprocess.Popen(command,cwd=self.root,env=environment,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'BELOW_NORMAL_PRIORITY_CLASS',0))
                     self.processes[task['key']]=process
                     self.cancellations[task['key']]=cancellation
                     self.active[task['key']]={'seed':task['seed'],'variant':task['variant'],'attempt':attempt+1}

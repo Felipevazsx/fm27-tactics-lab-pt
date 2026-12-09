@@ -37,6 +37,14 @@ def discover_game(native):
         libraries = (steam/'steamapps/libraryfolders.vdf').read_text(encoding='utf-8')
         for library in re.findall(r'"path"\s+"([^"]+)"', libraries):
             candidates.append(Path(library.replace('\\\\', '\\'))/relative)
+        # PT 2.0: when Steam updates FM27 (e.g. 27.2.0) the adapter no longer
+        # matches. A depot of the previous build (download_depot 4530370
+        # 4530372 <manifest>) is accepted as the engine automatically.
+        libraries_paths = [steam] + [Path(l.replace('\\\\', '\\')) for l in re.findall(r'"path"\s+"([^"]+)"', libraries)]
+        for library in libraries_paths:
+            content = library/'steamapps/content'
+            if content.is_dir():
+                candidates.extend(sorted(content.glob('app_*/depot_*')))
     except (OSError, UnicodeError):
         pass
     program_data = Path(os.environ.get('ProgramData', r'C:\ProgramData'))
@@ -58,16 +66,35 @@ def discover_game(native):
 
 
 root = Path(os.environ['FM27_ENGINE_ROOT']).resolve()
-if '--stdio' in sys.argv and not os.environ.get('FM27_GAME_ROOT'):
+
+
+def compatible_root(path):
+    from desktop_engine import reference_matches, sha
+    plugin = Path(path)/GAME_PLUGIN
+    if not plugin.is_file():
+        return False
+    try:
+        fingerprint = sha(plugin)
+        native = root/'fm27_native'
+        return any(reference_matches(adapter, fingerprint)
+                   for adapter in (native, native/'epic', native/'epic_27_1'))
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+# PT 2.0: discovery also runs in browser (HTTP) mode, and a saved game folder
+# is kept only while its engine still matches; otherwise the matching install
+# (or old-build depot) is picked automatically.
+if not os.environ.get('FM27_GAME_ROOT'):
     config = Path(os.environ['FM27_DESKTOP_DATA'])/'game-root.txt'
     try:
         saved_game = config.read_text(encoding='utf-8-sig').strip()
-    except FileNotFoundError:
+    except OSError:
         saved_game = ''
-    os.environ['FM27_GAME_ROOT'] = (
-        saved_game if saved_game and (Path(saved_game)/GAME_PLUGIN).is_file()
-        else discover_game(root/'fm27_native') or saved_game
-    )
+    if saved_game and compatible_root(saved_game):
+        os.environ['FM27_GAME_ROOT'] = saved_game
+    else:
+        os.environ['FM27_GAME_ROOT'] = discover_game(root/'fm27_native') or saved_game
 
 required=['fm27_native/FM27Simulator.exe','fm27_native/editor_manual_default.json','fm27_native/editor_advanced_snapshot.json','fm27_native/editor_setpieces_default.json','fm27_research/setpiece_enum_catalog.json']
 missing=[name for name in required if not(root/name).is_file()]

@@ -7,7 +7,8 @@ import sys
 
 def normalize_language(language):
     language = str(language or '').replace('_', '-').lower()
-    return 'zh-CN' if language.split('-')[0] == 'zh' else 'en'
+    base = language.split('-')[0]
+    return 'zh-CN' if base == 'zh' else 'pt-BR' if base == 'pt' else 'en'
 
 
 def system_language():
@@ -24,4 +25,4 @@ def system_language():
     if not language:
         language = locale.getlocale()[0] or 'en'
     return {'language': normalize_language(language), 'system_language': language,
-            'supported': ['zh-CN', 'en'], 'source': 'system'}
+            'supported': ['pt-BR', 'zh-CN', 'en'], 'source': 'system'}
