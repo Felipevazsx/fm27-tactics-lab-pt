@@ -63,7 +63,7 @@ def inspect_saved_run(directory,run,scenario=None):
 class DesktopWarmRunner(BatchRunner):
     jobs_per_session=64
     _capabilities_cache={}
-    postprocess_workers=2
+    postprocess_workers=4
 
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
@@ -150,7 +150,8 @@ class DesktopWarmRunner(BatchRunner):
         if len({t.get('event_details',True)for t in tasks})!=1:raise ValueError('同一批次不能混合快速与完整模式')
         own_child_processes()
         if any(t.get('episode')for t in tasks):raise ValueError('定位球片段须使用独立片段入口')
-        messages=queue.Queue(maxsize=6)
+        messages=queue.Queue(maxsize=max(12,self.workers*3))
+        backlog=max(6,self.workers*2)
         startup_slot=threading.Lock()
         lanes=[tasks[i::self.workers]for i in range(min(self.workers,len(tasks)))]
         # New hosts reset per-match execution state; old hosts retain isolation.
@@ -205,18 +206,27 @@ class DesktopWarmRunner(BatchRunner):
                 if not starting:return
                 with self.lock:
                     if self.stop.is_set():return
-                    process=subprocess.Popen(command,cwd=self.root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+                    process=subprocess.Popen(command,cwd=self.root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
                     self.processes[key]=process;self.cancellations[key]=cancellation
                 began=last_progress=time.perf_counter()
                 while True:
-                    if starting and startup.is_file() and any(
-                        row.get('event')=='native_interface_created' for row in read_rows(startup,live=True)
-                    ):
+                    try:
+                        interface_ready=starting and startup.is_file() and any(
+                            row.get('event')=='native_interface_created' for row in read_rows(startup,live=True))
+                    except (PermissionError,json.JSONDecodeError,UnicodeDecodeError):
+                        interface_ready=False
+                    if interface_ready:
                         startup_slot.release()
                         starting=False
                     while completed<len(chunk)and Path(str(chunk[completed]['path'])+'.worker_done').exists():
-                        task=chunk[completed];path=Path(task['path']);rows=read_rows(path)
-                        ack=json.loads(Path(str(path)+'.worker_done').read_text(encoding='utf8'))
+                        task=chunk[completed];path=Path(task['path'])
+                        # PT 2.0: o motor ainda pode estar gravando o recibo/resultado (Windows bloqueia a leitura
+                        # ou o JSON vem pela metade). Espera um instante e tenta de novo em vez de abortar o lote.
+                        try:
+                            ack=json.loads(Path(str(path)+'.worker_done').read_text(encoding='utf8'))
+                            rows=read_rows(path)
+                        except (PermissionError,json.JSONDecodeError,UnicodeDecodeError):
+                            time.sleep(0.05);break
                         if not(ack['released']and ack['exit_code']==0 and ack['index']==completed+1):raise ValueError('原生逐场释放标记无效')
                         if receipt is None:
                             header=read_rows(startup,live=True)
@@ -293,9 +303,24 @@ class DesktopWarmRunner(BatchRunner):
             sessions=[native.submit(session,chunk)for chunk in chunks];pending={}
             try:
                 while any(not future.done()for future in sessions)or pending or not messages.empty():
+                    if self.stop.is_set():
+                        # PT 2.0: on cancel, drop the backlog instead of validating
+                        # every queued match first (the old app looked frozen here).
+                        self._abort=True
+                        for future in list(pending):future.cancel()
+                        pending.clear()
+                        try:
+                            while True:messages.get_nowait()
+                        except queue.Empty:pass
+                        if all(future.done()for future in sessions):break
+                        with self.lock:active=list(self.active.values())
+                        on_progress(active);time.sleep(.05);continue
                     try:
-                        if len(pending)<6:
-                            kind,value=messages.get(timeout=.02)
+                        # PT 2.1: drain every waiting message per pass (was one per
+                        # pass, each pass paying progress/flush overhead).
+                        wait=.02
+                        while len(pending)<backlog:
+                            kind,value=messages.get(timeout=wait) if wait else messages.get_nowait();wait=0
                             if kind=='match':pending[post.submit(self.postprocess,*value)]=value[0]
                             elif kind=='failure':on_result(value)
                             elif kind=='error':
@@ -305,6 +330,7 @@ class DesktopWarmRunner(BatchRunner):
                     for future in list(pending):
                         if not future.done():continue
                         task=pending.pop(future)
+                        if future.cancelled():continue
                         try:on_result(future.result())
                         except BaseException as caught:
                             if error is None:error=caught

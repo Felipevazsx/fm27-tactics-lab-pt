@@ -149,11 +149,18 @@ def report(runs, settings):
     return rows
 
 
-def shortlist(rows):
+MAX_FINALISTS = 12
+
+
+def shortlist(rows, limit=MAX_FINALISTS):
+    # PT 2.1: only candidates that beat the baseline in exploration go to the
+    # long validation (was: top 2 of EVERY group, losers included = ~75% of all
+    # matches spent re-testing options that were already worse), capped overall.
     grouped = defaultdict(list)
     for index, row in enumerate(rows):
         sample = row['exploration']
-        if sample['pairs']:
+        if sample['pairs'] and sample['points_delta'] > 0:
             grouped[(row['phase'], row['slot'], row['group'])].append(index)
     ranking = lambda i: (rows[i]['exploration']['points_delta'], rows[i]['exploration']['xg_delta'])
-    return {index for group in grouped.values() for index in sorted(group, key=ranking, reverse=True)[:2]}
+    picked = [index for group in grouped.values() for index in sorted(group, key=ranking, reverse=True)[:2]]
+    return set(sorted(picked, key=ranking, reverse=True)[:limit])

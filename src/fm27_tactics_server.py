@@ -837,7 +837,8 @@ def tactical_screen_plan(data, scenario):
     for edit in changes:
         key = (edit['phase'], edit['slot'], edit['group'])
         bundles[key] = bundles.get(key, 0) + 1
-    finalists = len(changes) if validate_all else sum(min(n, 2) for n in bundles.values())
+    # PT 2.1: estimate matches desktop_tactical_analysis.shortlist (winners only, capped)
+    finalists = len(changes) if validate_all else min(tactical_analysis.MAX_FINALISTS, sum(min(n, 2) for n in bundles.values()))
     exploration = (len(changes) + 1) * contexts * discovery
     validation = (finalists + 1) * contexts * confirmation
     if exploration + validation > MAX_ATTRIBUTE_MATCHES:
@@ -1001,31 +1002,56 @@ def execute(job,scenarios,seeds):
             return tasks
 
         tasks = pending_tasks() if not job.get('tactical_screen') else []
+        # PT 2.0: the original rewrote the whole summary.json (10-17 MB in long
+        # runs), re-sorted every run and recomputed every metric after EACH match,
+        # all under the global lock. That capped ingestion at ~60 matches/min and
+        # throttled the native hosts. Now each result is O(log n) and the
+        # summary/metrics are flushed at most every FLUSH_SECONDS.
+        import bisect
+        FLUSH_SECONDS=max(2.0,min(15.0,len(job['runs'])/400))
+        dirty={'value':False,'at':time.perf_counter(),'cost':0.0}
+        def flush(force=False):
+            with LOCK:
+                now=time.perf_counter()
+                if not dirty['value'] and not force:return
+                # PT 2.1: the interval counts from the END of the last write and
+                # grows with its cost, so a large summary never monopolises ingestion.
+                if not force and now-dirty['at']<max(FLUSH_SECONDS,8*dirty['cost']):return
+                update_metrics(job,scenarios);persist(job)
+                end=time.perf_counter();dirty['value']=False;dirty['at']=end;dirty['cost']=end-now
         def result(run):
+            if runner.stop.is_set() and not run.get('failed'):return
+            digest=None
+            if not run.get('failed'):
+                with (job['_dir']/run['log']).open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
             with LOCK:
                 if pool_variants:
                     entry_index=job['_pool_draws'][str(run['seed'])];entry=job['tactic_pool']['entries'][entry_index]
                     run['tactic_pool_entry']={'index':entry_index,'name':entry['name'],'weight':entry['weight'],'probability':entry['probability']}
-                if run.get('failed'):job['failures'].append(run)
-                else:
-                    run['log_sha256']=hashlib.sha256((job['_dir']/run['log']).read_bytes()).hexdigest()
-                    run['sequence']=len(job['runs'])+1
-                    job['runs'].append(run);job['runs'].sort(key=lambda r:(r['seed'],r['variant']));job['completed']=len(job['runs']);update_metrics(job,scenarios)
-                persist(job)
+                if run.get('failed'):job['failures'].append(run);dirty['value']=True;flush(force=True);return
+                run['log_sha256']=digest
+                run['sequence']=len(job['runs'])+1
+                keys=job.setdefault('_sort_keys',[(r['seed'],r['variant'])for r in job['runs']])
+                key=(run['seed'],run['variant']);position=bisect.bisect_right(keys,key)
+                keys.insert(position,key);job['runs'].insert(position,run);job['completed']=len(job['runs'])
+                dirty['value']=True
+            flush()
         def progress(active):
             nonlocal last_save
             with LOCK:
                 elapsed=time.perf_counter()-began;n=job['completed']-initial
                 job.update(active=active,current=active[0]if active else None,elapsed_seconds=round(previous+elapsed,3),matches_per_minute=round(n*60/elapsed,2)if elapsed else 0,eta_seconds=round((job['total']-job['completed'])*elapsed/n)if n else None)
-                if elapsed-last_save>=1:persist(job);last_save=elapsed
+            flush()
         if job.get('attribute_screen'):
             details=job['attribute_screen']
             exploratory=set(details['exploration_seeds'])
             staged=details['validation_mode']=='two_stage'
             if staged:
+                flush(force=True)
                 with LOCK:
                     job.update(attribute_stage='exploration',stage='属性探索');persist(job)
                 runner.run([task for task in tasks if task['seed'] in exploratory],result,progress)
+                flush(force=True)
                 if not runner.stop.is_set() and not job['failures']:
                     with LOCK:
                         report=attribute_analysis.research_report(job['runs'],details)
@@ -1047,6 +1073,7 @@ def execute(job,scenarios,seeds):
                 job['stage'] = '战术探索'
                 persist(job)
             runner.run(pending_tasks(discovery), result, progress)
+            flush(force=True)
             if not runner.stop.is_set() and not job['failures']:
                 rows = tactical_analysis.report(job['runs'], settings)
                 selected = set(range(len(rows))) if settings['validate_all'] else tactical_analysis.shortlist(rows)
@@ -1066,9 +1093,12 @@ def execute(job,scenarios,seeds):
                 with LOCK:
                     job['stage']=stage['name'];job['current_round']=stage['number'];persist(job)
                 runner.run([task for task in tasks if task['seed'] in allowed],result,progress)
+                flush(force=True)
         else:
             runner.run(tasks,result,progress)
         with LOCK:
+            job.pop('_sort_keys',None)
+            update_metrics(job,scenarios)
             job['status']='error'if job['failures']else('cancelled'if runner.stop.is_set()else'complete')
             if job['failures']:job['error']=f"{len(job['failures'])}项原生比赛或数据校验失败；现场与原种子保留，未自动重跑整场比赛"
     except Exception as e:
@@ -1077,7 +1107,7 @@ def execute(job,scenarios,seeds):
         with LOCK:
             if hasattr(runner,'session_diagnostics'):job['session_diagnostics']=runner.session_diagnostics
             job.pop('_runner',None);job['finished']=time.time();job['current']=None;job['active']=[];job['elapsed_seconds']=round(previous+time.perf_counter()-began,3)
-            job.pop('_pool_variants',None);job.pop('_pool_draws',None)
+            job.pop('_pool_variants',None);job.pop('_pool_draws',None);job.pop('_sort_keys',None)
             if job['status']=='complete':job['eta_seconds']=0
             persist(job)
 
@@ -1194,12 +1224,14 @@ class TacticsApi:
             except (ValueError,OSError) as error: return self.send({'error':str(error)},400)
         if path=='/api/jobs':
             brief = parse_qs(urlparse(self.path).query).get('brief') == ['1']
+            # PT 2.1: encode under the lock instead of deep-copying every job.
             with LOCK:
                 jobs = sorted(JOBS.values(), key=lambda job: job.get('created', 0))
-                return self.send(copy.deepcopy([
+                body = json.dumps([
                     {k:v for k,v in job.items() if not k.startswith('_') and (k != 'runs' or not brief)}
                     for job in jobs
-                ]))
+                ], ensure_ascii=False).encode('utf8')
+            return self.send(body)
         parts=path.strip('/').split('/')
         if len(parts)==4 and parts[:2]==['api','jobs'] and parts[3]=='player-leaderboards':
             with LOCK:
@@ -1222,16 +1254,23 @@ class TacticsApi:
                 variants=list(job.get('schedule') or job.get('team_names') or {})
             try:return self.send(desktop_player_display.result_labels(SAVE_LIBRARY,directory,variants))
             except (OSError,ValueError) as error:return self.send({'error':str(error)},400)
+        if len(parts)==3 and parts[:2]==['api','jobs']:
+            # PT 2.0: serialise outside the global lock. Opening a 17 MB result
+            # while a batch ran used to stall result ingestion for seconds.
+            with LOCK:
+                job=JOBS.get(parts[2])
+                if not job:return self.send({'error':'任务不存在'},404)
+                progress=parse_qs(urlparse(self.path).query).get('progress');unchanged=progress==[str(job['completed'])]
+                delta=bool(progress and progress[0].isdigit()and int(progress[0])<=job['completed']and all('sequence'in r for r in job['runs']))
+                response={k:v for k,v in job.items()if not k.startswith('_')and(k!='runs'or not(unchanged or delta))};response['runs_unchanged']=unchanged
+                if 'runs' in response:response['runs']=list(response['runs'])
+                if delta and not unchanged:response['runs_delta']=[r for r in job['runs']if r['sequence']>int(progress[0])]
+                body=json.dumps(response,ensure_ascii=False).encode('utf8') if job.get('status') in ('queued','running') else None
+            return self.send(body if body is not None else response)
         if len(parts)>=3 and parts[:2]==['api','jobs']:
             with LOCK:
                 job=JOBS.get(parts[2])
                 if not job:return self.send({'error':'任务不存在'},404)
-                if len(parts)==3:
-                    progress=parse_qs(urlparse(self.path).query).get('progress');unchanged=progress==[str(job['completed'])]
-                    delta=bool(progress and progress[0].isdigit()and int(progress[0])<=job['completed']and all('sequence'in r for r in job['runs']))
-                    response={k:v for k,v in job.items()if not k.startswith('_')and(k!='runs'or not(unchanged or delta))};response['runs_unchanged']=unchanged
-                    if delta and not unchanged:response['runs_delta']=[r for r in job['runs']if r['sequence']>int(progress[0])]
-                    return self.send(copy.deepcopy(response))
                 if len(parts)==4 and parts[3]=='export':
                     package={'summary':copy.deepcopy({k:v for k,v in job.items() if not k.startswith('_')}),'scenarios':{}}
                     for variant in job.get('schedule',{}) or ('A','B'):
@@ -1523,7 +1562,7 @@ class Handler(BaseHTTPRequestHandler):
         'desktop.js', 'desktop.css', 'app.js', 'advanced.js', 'setpieces.js',
         'batch.js', 'style.css', 'save-mode.js', 'save-mode.css', 'engine-settings.js',
         'squad-editor.js', 'tactic-pool.js', 'tactic-library.js', 'i18n.js', 'i18n-en.js',
-        'desktop-transport.js', 'league-testing.js', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
+        'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'manual.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
     }
 
     def send(self, value, status=200, kind='application/json; charset=utf-8'):
@@ -1540,7 +1579,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         name = 'index.html' if path == '/' else path.removeprefix('/')
         if name in self.assets:
-            kind = {'html':'text/html', 'js':'text/javascript', 'css':'text/css'}[name.rsplit('.', 1)[1]]
+            kind = {'html':'text/html', 'js':'text/javascript', 'css':'text/css', 'png':'image/png'}[name.rsplit('.', 1)[1]]
             return self.send((WEB/name).read_bytes(), kind=kind+'; charset=utf-8')
         return self.send(*TacticsApi(self.path).get())
 

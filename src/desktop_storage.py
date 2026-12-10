@@ -50,7 +50,9 @@ def write_json_atomic(path, data):
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+            # PT 2.1: compact C-encoded dump; indent=2 forced the pure-Python
+            # encoder and made 20+ MB summaries take seconds under the lock.
+            stream.write(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
         replace_file(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
