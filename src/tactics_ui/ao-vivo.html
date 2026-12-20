@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Ao vivo · FM27 Tactics Lab PT</title>
+<style>
+:root{--ink:#1a2925;--muted:#5d6d65;--line:#dfe6df;--paper:#f5f7f2;--card:#fff;--b:#257de0;--a:#d9571a}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 20px 48px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 12px}
+.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:16px}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:12px 0 6px}.bar i{display:block;height:100%;background:#1b654b}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-top:16px}.kpis .card{margin:0}
+.kpis b{display:block;font-size:30px;line-height:1.25;font-variant-numeric:tabular-nums}
+.key{display:inline-block;width:22px;border-top:3px solid var(--b);vertical-align:middle;margin-right:6px}.key.a{border-top:3px dotted var(--a)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px 8px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{font-weight:600;color:var(--muted);font-size:13px}
+.scroll{overflow-x:auto}svg{width:100%;height:auto;display:block}svg text{font:13px "Segoe UI",sans-serif;fill:var(--muted)}
+</style></head><body><main>
+<h1 id="name">Carregando…</h1><div id="state" class="muted" role="status"></div><div class="bar"><i id="bar" style="width:0"></i></div><div id="eta" class="muted"></div>
+<div id="verdict" class="card" hidden></div><div id="body"></div></main>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f=(v,d=2)=>v==null?'–':Number(v).toFixed(d).replace('.',','),sg=v=>v==null?'–':(v>0?'+':'')+f(v);
+const status={queued:'Na fila',running:'Rodando',complete:'Concluído',cancelled:'Cancelado',error:'Erro',interrupted:'Interrompido'};
+const wanted=new URLSearchParams(location.search).get('id');
+const pct=(g,k)=>g?f(100*(g[k]||0)/g.n,1)+'%':'–',pj=g=>g?(3*g.w+g.d)/g.n:null;
+function chart(d){
+ const W=1000,H=320,L=48,R=16,T=14,B=34,s=d.series,max=Math.max(d.total,1);
+ const top=Math.min(3,Math.max(1,Math.ceil(Math.max(...s.flatMap(p=>[p.A??0,p.B??0]))*4)/4+.25));
+ const x=n=>L+(W-L-R)*n/max,y=v=>T+(H-T-B)*(1-v/top);let o='';
+ for(let i=0;i<=4;i++){const v=top*i/4;o+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#dfe6df"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${f(v)}</text>`}
+ for(let n=0;n<=max;n+=Math.max(300,Math.ceil(max/3000)*300))o+=`<text x="${x(n)}" y="${H-10}" text-anchor="middle">${n}</text>`;
+ const line=(k,c,dash)=>{const p=s.filter(q=>q[k]!=null);if(!p.length)return'';const e=p[p.length-1];
+  return`<polyline fill="none" stroke="${c}" stroke-width="3" stroke-linejoin="round" ${dash} points="${p.map(q=>x(q.games)+','+y(q[k])).join(' ')}"/><circle cx="${x(e.games)}" cy="${y(e[k])}" r="5" fill="${c}" stroke="#fff" stroke-width="2"/>`};
+ return`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Pontos por jogo acumulados conforme os jogos terminam">${o}${line('A','#d9571a','stroke-dasharray="3 6" stroke-linecap="round"')}${line('B','#257de0','')}</svg>`}
+function draw(d){
+ const run=['queued','running'].includes(d.status);
+ $('#name').textContent=d.name||'Experimento '+d.id;document.title=`${d.completed}/${d.total} · Ao vivo`;
+ $('#state').textContent=`${status[d.status]||d.status} · ${d.completed} de ${d.total} jogos · ${d.failures?d.failures+' falha(s)':'sem falhas'}`;
+ $('#bar').style.width=100*d.completed/Math.max(1,d.total)+'%';
+ $('#eta').textContent=run?(d.completed?`${f(d.matches_per_minute,0)} jogos/min · faltam cerca de ${Math.max(1,Math.round((d.eta_seconds||0)/60))} min`:'Preparando os times…'):'';
+ const e=d.early_stop,h=e?.history||[],last=h[h.length-1],v=$('#verdict');v.hidden=!e&&!d.error;
+ if(d.error)v.textContent='Erro: '+d.error;
+ else if(e){const t=e.stopped,txt={better:'a tática nova é melhor que a referência, com diferença comprovada',worse:'a tática nova é pior que a referência, com diferença comprovada',futile:'a tática nova não tem mais chance real de provar que supera a referência'};
+  v.textContent=t?`Parou cedo, com ${t.games} jogos conferidos dos ${t.planned_total} previstos: ${txt[t.verdict]}.`:!run&&last?(last.verdict?`Fim de todos os jogos: ${txt[last.verdict]}.`:'Fim de todos os jogos: sem diferença comprovada entre as duas.'):last?`Parada antecipada ligada. Última checagem com ${last.games} jogos: ainda não dá para decidir.`:'Parada antecipada ligada. A primeira checagem ainda não aconteceu.'}
+ if(!d.supported){$('#body').innerHTML='<div class="card">Este tipo de experimento mostra só o progresso aqui. Os detalhes ficam na tela de resultados do Lab.</div>';return}
+ if(!d.series.length){$('#body').innerHTML='<div class="card">Esperando o primeiro jogo terminar.</div>';return}
+ const A=d.groups.A,B=d.groups.B,nB=esc(d.tactics.B||'Tática nova'),nA=esc(d.tactics.A||'Referência'),end=d.series[d.series.length-1];
+ const kpi=(n,g,c)=>`<div class="card"><span class="key ${c}"></span>${n}<b>${f(pj(g))}</b><span class="muted">pontos por jogo · V ${pct(g,'w')} · E ${pct(g,'d')}<br>gols ${f(g&&g.gf/g.n)} feitos, ${f(g&&g.ga/g.n)} sofridos · ${g?.n||0} jogos</span></div>`;
+ $('#body').innerHTML=`<div class="kpis">${kpi(nB,B,'')}${A?kpi(nA,A,'a')+`<div class="card">Diferença (nova − referência)<b>${sg(end.difference)}</b><span class="muted">pontos por jogo, margem de ± ${f(end.margin)}</span></div>`:''}</div>
+ <div class="card"><h2>Pontos por jogo, acumulado</h2>${chart(d)}</div>
+ ${d.milestones.length?`<div class="card scroll"><h2>A cada 300 jogos</h2><table><tr><th>Jogos</th><th>${nB}</th>${A?`<th>${nA}</th><th>Diferença</th><th>Margem</th>`:''}</tr>${d.milestones.map(m=>`<tr><td>${m.games}</td><td>${f(m.B)}</td>${A?`<td>${f(m.A)}</td><td>${sg(m.difference)}</td><td>± ${f(m.margin)}</td>`:''}</tr>`).join('')}</table></div>`:''}
+ <div class="card scroll"><h2>Por adversário</h2><table><tr><th>Adversário</th><th>${nB}: pontos</th><th>vitórias</th>${A?`<th>${nA}: pontos</th><th>vitórias</th>`:''}</tr>${Object.entries(d.opponents).map(([o,g])=>`<tr><td>${esc(o)}</td><td>${f(pj(g.B))}</td><td>${pct(g.B,'w')}</td>${A?`<td>${f(pj(g.A))}</td><td>${pct(g.A,'w')}</td>`:''}</tr>`).join('')}</table></div>`}
+async function tick(){let wait=3000;try{const r=await fetch(wanted?`/api/jobs/${encodeURIComponent(wanted)}/ao-vivo`:'/api/ao-vivo'),d=await r.json();if(!r.ok)throw Error(d.error);draw(d);if(!['queued','running'].includes(d.status))wait=8000}catch(e){$('#state').textContent='Sem resposta do Lab: '+e.message}setTimeout(tick,wait)}
+tick();
+</script></body></html>

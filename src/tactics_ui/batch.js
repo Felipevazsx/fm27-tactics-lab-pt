@@ -77,6 +77,12 @@ const quickModeLabel=document.createElement('label');quickModeLabel.className='c
 quickModeLabel.title='整场比赛仅采集比分和球队统计；不采集或校验射手、助攻、红黄牌明细。定位球片段仍使用完整模式。仅影响新任务。';
 quickModeLabel.innerHTML='<input id="quick-score-mode" type="checkbox">快速模式（仅比分/统计）';
 $('#run').before(quickModeLabel);
+const earlyStopLabel=document.createElement('label');
+earlyStopLabel.className='compare-toggle';
+earlyStopLabel.setAttribute('data-i18n-skip','');
+earlyStopLabel.title='No modo jogo do save com comparação A/B: confere a cada ~300 jogos e para quando a diferença já está provada ou quando a tática B não tem mais chance real de superar a A.';
+earlyStopLabel.innerHTML='<input id="early-stop" type="checkbox" checked>Parada antecipada (A/B)';
+$('#run').before(earlyStopLabel);
 const telemetryLabel=document.createElement('label');
 telemetryLabel.className='compare-toggle';
 telemetryLabel.hidden=true;
@@ -93,6 +99,7 @@ api=async function(url,data){
  if((url==='/api/run'||url==='/api/save/run')&&data){
   const complete=!$('#quick-score-mode').checked;
   data={...data,event_details:complete,event_telemetry:complete&&!telemetryToggle.disabled&&telemetryToggle.checked};
+  if(url==='/api/save/run'&&data.reference&&!data.two_rounds)data.early_stop=$('#early-stop').checked;
  }
  return apiBeforeQuickMode(url,data);
 };

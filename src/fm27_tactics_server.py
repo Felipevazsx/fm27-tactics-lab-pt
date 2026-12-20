@@ -515,6 +515,7 @@ def experiment_conditions(scenario, reference):
 
 
 def create_save_job(data):
+    import desktop_early_stop as early
     desktop_engine.require_available(ENGINE_COMPATIBILITY)
     if SAVE_LIBRARY.real_active: raise ValueError('请等待真实AI战术生成完成')
     if SAVE_LIBRARY.active: raise ValueError('请等待存档／对手解析完成')
@@ -534,6 +535,10 @@ def create_save_job(data):
     match_count=count+retest_count
     seed_mode,seeds=match_seeds(data,match_count//2)
     rounds=desktop_test_rounds.split(seeds,count) if two_rounds else []
+    early_stop=data.get('early_stop',False)
+    if type(early_stop)is not bool:raise ValueError('A parada antecipada deve ser verdadeiro ou falso')
+    # PT 3.1: só faz sentido com referência A e numa rodada única.
+    early_stop={'looks':early.plan(len(seeds),len(selected)*4),'history':[],'stopped':None} if early_stop and reference and not two_rounds else None
     require_space(RUNS,additional_bytes=len(selected)*match_count*(2 if reference else 1)*3*1024**2)
     source=scenario['teams'][0].get('roster_source',{})
     if source!={'id':data['save_id'],'club_uid':own}:raise ValueError('己方阵容与所选存档或球队不一致，请重新载入')
@@ -552,7 +557,7 @@ def create_save_job(data):
              'output_dir':str(directory),'_dir':directory,'_cancel':False,
              **new_experiment_name(data, scenario['teams'][0].get('tactic_name')),
              'experiment_type':'save_opponents','schedule':{},'variant_names':{},'team_names':{},
-             'mode':'comparison'if reference else'single','event_details':event_details,'event_telemetry':event_telemetry,'test_rounds':rounds,'seed_mode':seed_mode,
+             'mode':'comparison'if reference else'single','event_details':event_details,'event_telemetry':event_telemetry,'test_rounds':rounds,'seed_mode':seed_mode,'early_stop':early_stop,
              'match_conditions':experiment_conditions(scenario,reference),
              'tactic_snapshots':{label:experiment_context.tactic_description(item)
                                  for label,item in (('A',reference),('B',scenario)) if item is not None}}
@@ -1101,7 +1106,14 @@ def execute(job,scenarios,seeds):
                 key=(run['seed'],run['variant']);position=bisect.bisect_right(keys,key)
                 keys.insert(position,key);job['runs'].insert(position,run);job['completed']=len(job['runs'])
                 dirty['value']=True
-            flush()
+                early_stop=job.get('early_stop')
+                halt=None
+                if early_stop and not early_stop.get('stopped'):
+                    import desktop_early_stop
+                    halt=desktop_early_stop.check(job,seeds,early_stop)
+                    if halt:early_stop['stopped']={**halt,'planned_total':job['total']}
+            if halt:runner.cancel()
+            flush(force=bool(halt))
         def progress(active):
             nonlocal last_save
             with LOCK:
@@ -1165,7 +1177,9 @@ def execute(job,scenarios,seeds):
         with LOCK:
             job.pop('_sort_keys',None)
             update_metrics(job,scenarios)
-            job['status']='error'if job['failures']else('cancelled'if runner.stop.is_set()else'complete')
+            stopped_early=bool((job.get('early_stop')or{}).get('stopped'))and not job.get('_cancel')
+            job['status']='error'if job['failures']else('cancelled'if runner.stop.is_set()and not stopped_early else'complete')
+            if stopped_early and not job['failures']:job['total']=job['completed']
             if job['failures']:job['error']=f"{len(job['failures'])}项原生比赛或数据校验失败；现场与原种子保留，未自动重跑整场比赛"
     except Exception as e:
         with LOCK:job['status']='error';job['error']=str(e)
@@ -1322,6 +1336,17 @@ class TacticsApi:
                 variants=list(job.get('schedule') or job.get('team_names') or {})
             try:return self.send(desktop_player_display.result_labels(SAVE_LIBRARY,directory,variants))
             except (OSError,ValueError) as error:return self.send({'error':str(error)},400)
+        if parts==['api','ao-vivo'] or len(parts)==4 and parts[:2]==['api','jobs'] and parts[3]=='ao-vivo':
+            # PT 3.1: resumo leve para a página ao vivo; a conta roda fora do LOCK.
+            import desktop_early_stop
+            with LOCK:
+                if len(parts)==4:job=JOBS.get(parts[2])
+                else:job=max(JOBS.values(),key=lambda j:(j.get('status')in('queued','running'),j.get('created')or 0),default=None)
+                if not job:return self.send({'error':'Nenhum experimento encontrado'},404)
+                runs=[{'variant':r['variant'],'seed':r['seed'],'sequence':r['sequence'],'score':list(r['result']['score'])}
+                      for r in job['runs']] if job.get('experiment_type')=='save_opponents' else []
+                view={k:copy.deepcopy(v) if k in('early_stop','schedule') else v for k,v in job.items() if k not in('runs','_runner')}
+            return self.send(desktop_early_stop.live(view,runs))
         if len(parts)==3 and parts[:2]==['api','jobs']:
             # PT: serialise outside the global lock. Opening a 17 MB result
             # while a batch ran used to stall result ingestion for seconds.
@@ -1656,7 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
         'desktop.js', 'desktop.css', 'app.js', 'advanced.js', 'setpieces.js',
         'batch.js', 'style.css', 'save-mode.js', 'save-mode.css', 'engine-settings.js',
         'squad-editor.js', 'tactic-pool.js', 'tactic-library.js', 'i18n.js', 'i18n-en.js',
-        'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'manual.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
+        'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'manual.html', 'ao-vivo.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
         'experiment-results.js',
     }
 
