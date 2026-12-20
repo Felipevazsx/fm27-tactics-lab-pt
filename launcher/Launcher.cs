@@ -1,4 +1,4 @@
-// FM27 Tactics Lab PT 2.0 - iniciador.
+// FM27 Tactics Lab PT 3.0 (base v1211, FM27 27.2) - iniciador.
 // Sobe o backend Python (modo HTTP local) e abre a interface numa janela própria com WebView2
 // (fallback: janela de app do Edge).
 using System;
@@ -17,7 +17,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: System.Reflection.AssemblyTitle("FM27 Tactics Lab PT")]
 [assembly: System.Reflection.AssemblyProduct("FM27 Tactics Lab PT")]
-[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
 
 static class Launcher
 {
@@ -32,7 +32,7 @@ static class Launcher
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool created;
-        using (var mutex = new Mutex(true, "Local\\FM27TacticsLabPT_Launcher", out created))
+        using (var mutex = new Mutex(true, "Local\\FM27TacticsLabPT3_Launcher", out created))
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string app = Path.Combine(baseDir, "app");
@@ -49,7 +49,7 @@ static class Launcher
 
             if (OriginalLabRunning())
             {
-                var r = MessageBox.Show("O FM27 Tactics Lab original (v1118.1) está aberto.\n\nOs dois usam a mesma pasta de dados. Feche o original antes de continuar.\n\nAbrir mesmo assim?",
+                var r = MessageBox.Show("O FM27 Tactics Lab original está aberto.\n\nOs dois disputam a CPU e o motor do jogo. Feche o original antes de continuar.\n\nAbrir mesmo assim?",
                     Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                 if (r != DialogResult.Yes) return 0;
             }
@@ -117,8 +117,8 @@ static class Launcher
     {
         for (int i = 0; i + 1 < args.Length; i++)
             if (args[i] == "--data") return Path.GetFullPath(args[i + 1]);
-        // Mesma pasta de dados do Lab original: saves lidos, histórico de experimentos e exportações continuam valendo.
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FM27TacticsDesktop");
+        // PT 3.0: pasta própria (formato de dados do v1211 é diferente; o Lab PT 2.x continua intacto na FM27TacticsDesktop).
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FM27TacticsDesktop-PT3");
     }
 
     static Process StartBackend(string app, string python, string data, int port)
@@ -137,7 +137,7 @@ static class Launcher
         psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
         psi.EnvironmentVariables["PYTHONUTF8"] = "1";
         var log = new StreamWriter(Path.Combine(data, "logs", "pt-backend.log"), false) { AutoFlush = true };
-        log.WriteLine("FM27 Tactics Lab PT 2.0 - " + DateTime.Now);
+        log.WriteLine("FM27 Tactics Lab PT 3.0 - " + DateTime.Now);
         var p = new Process { StartInfo = psi };
         p.OutputDataReceived += (s, e) => { if (e.Data != null) lock (log) log.WriteLine(e.Data); };
         p.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (log) log.WriteLine(e.Data); };
@@ -157,7 +157,7 @@ static class Launcher
 
         var form = new Form
         {
-            Text = Title + " 2.0",
+            Text = Title + " 3.0",
             StartPosition = FormStartPosition.CenterScreen,
             Size = new Size(1500, 950),
             MinimumSize = new Size(900, 600),

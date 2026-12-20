@@ -10,6 +10,7 @@ import time
 import uuid
 from fm27_simulator import inspect_log
 import fm27_match_events
+import fm27_player_state
 
 def resource_limits(logical_cpus,available_bytes):
     # 2494687 tests measured about 332 MiB private/host. Budget 1 GiB per
@@ -30,6 +31,35 @@ def worker_limits():
     available=8*1024**3
     if os.name=='nt'and ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):available=memory.available
     return resource_limits(os.cpu_count()or 2,available)
+
+
+def automatic_workers(memory_limit_gib=None):
+    limit = worker_limits()['resource_suggested_maximum']
+    if memory_limit_gib is not None:
+        limit = min(limit, memory_limit_gib)
+    if os.name != 'nt' or limit == 1:
+        return limit
+    from ctypes.wintypes import FILETIME
+
+    def cpu_times():
+        idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        return tuple((item.dwHighDateTime << 32) | item.dwLowDateTime for item in (idle, kernel, user))
+
+    start = cpu_times()
+    if start is None:
+        return limit
+    time.sleep(.12)
+    end = cpu_times()
+    if end is None:
+        return limit
+    idle, kernel, user = (last - first for first, last in zip(start, end))
+    if kernel + user > 0:
+        idle_fraction = max(0, min(1, idle / (kernel + user)))
+        free_threads = int((os.cpu_count() or 2) * idle_fraction)
+        limit = min(limit, max(1, free_threads // 2))
+    return limit
 
 
 _owner_job=None
@@ -163,7 +193,9 @@ class BatchRunner:
                     for key in ['goals','cancelled_goals','cards']:events[key]=[r for r in events[key]if episode['found']and episode['start_tick']<r['tick']<=episode.get('window_end_tick',episode['end_tick'])]
                 if episode and events:
                     run['result']['score']=[sum(g['side']==side for g in events['goals'])for side in range(2)]
-                return {'variant':task['variant'],'seed':task['seed'],'result':run['result'],'episode':episode,'statistics':stats,'events':events,'score_changes':run['score_changes'],'log':path.name,'verified':True,'engine_compatibility':compatibility,'engine_dll_sha256':os.environ.get('FM27_EXPECTED_DLL_SHA256'),'elapsed_seconds':round(time.perf_counter()-began,3),'attempts':attempt+1,'retry_errors':attempts,'timings':next((r for r in rows if r.get('event')=='native_timings'),None)}
+                states=fm27_player_state.collect(rows,task['scenario']) if task.get('scenario') else None
+                return {'variant':task['variant'],'seed':task['seed'],'result':run['result'],'episode':episode,'statistics':stats,'events':events,'score_changes':run['score_changes'],'log':path.name,'verified':True,'engine_compatibility':compatibility,'engine_dll_sha256':os.environ.get('FM27_EXPECTED_DLL_SHA256'),'elapsed_seconds':round(time.perf_counter()-began,3),'attempts':attempt+1,'retry_errors':attempts,'timings':next((r for r in rows if r.get('event')=='native_timings'),None),
+                        **({'player_states':states} if states is not None else {})}
             except BatchCancelled:raise
             except Exception as error:
                 attempts.append(str(error))

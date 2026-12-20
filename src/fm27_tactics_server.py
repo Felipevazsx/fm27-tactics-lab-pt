@@ -5,6 +5,7 @@ import base64
 import copy
 from concurrent.futures import ThreadPoolExecutor,CancelledError
 from datetime import datetime
+import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -21,13 +22,16 @@ import threading
 import time
 from urllib.parse import urlparse,parse_qs
 from fm27_simulator import inspect_log
-from fm27_batch import BatchRunner, worker_limits, own_child_processes
+from fm27_batch import BatchRunner, automatic_workers, worker_limits, own_child_processes
+import desktop_experiment_context as experiment_context
 from desktop_warm_batch import DesktopWarmRunner, inspect_saved_run
+from fm27_event_telemetry import SUPPORTED_DLLS as TELEMETRY_DLLS
 import fm27_setpieces as setpieces
 import fm27_phase_inputs as phase_inputs
 import fm27_profiles as profiles
 import fm27_fmf
 import fm27_tactic_pool
+import fm27_player_state as player_state
 import fm27_match_events
 import desktop_generation_protocol
 import desktop_attribute_analysis as attribute_analysis
@@ -49,8 +53,21 @@ EXECUTION_EXPERIMENT_DLLS = {
     '252ff8fb5b7a4a5a5464db6ba632e309eef9b6e65ffa992ae20575a189e66c6a',
     '8c6971ce0b1c8afe6529ea3f46205a5175aea988a97d7421a980da42e23fe340',
     'd12202dd01c3911d4c4e55e778f37b2251ffb10f9cf8cecc3b9ec08ece622c6b',
+    '4781439443abfb4b8197de03f1bed5b76063c862d014cfe01c5f54d83c9875ee',
+    '814f0190ea241710e0780bbff6589cc8137e6837c48cc25f868b1b676008242a',
+    'c986c4696bd672d0e78491d51fd5fb141268cfabc5fc13256879e54a1b2d95d4',
 }
 EXECUTION_COMPONENTS = ('understanding', 'buy_in', 'opposition', 'ability')
+
+
+def event_telemetry_requested(data,event_details,allowed=True):
+    requested=data.get('event_telemetry',False)
+    if type(requested)is not bool:raise ValueError('逐事件导出开关必须为布尔值')
+    if requested and (not allowed or not event_details):
+        raise ValueError('逐事件导出仅用于完整整场比赛')
+    if requested and ENGINE_DLL_SHA256 not in TELEMETRY_DLLS:
+        raise ValueError('逐事件导出目前仅支持已验证的 Steam FM27 27.1.1 和 27.2.0 构建')
+    return requested
 
 
 def execution_available():
@@ -216,7 +233,12 @@ def validate_scenario(data):
             if len(p['attributes'])!=69:raise ValueError('每名球员必须包含69项原生输入')
             n['players'][i]['name']=str(p['name'])[:48]
             n['players'][i]['attributes']=[integer(v,0 if a<15 else 1,20 if a<15 else 100,'属性')for a,v in enumerate(p['attributes'])]
-            n['players'][i]['native_profile']=profiles.normalize(p.get('native_profile',{}));n['players'][i]['native_profile'].update(profiles.CONTROLLED_START)
+            profile=profiles.normalize(p.get('native_profile',{}))
+            if 'save_player_state' in data:
+                profile={key:value for key,value in profile.items() if key not in player_state.FIELDS}
+            else:
+                profile.update(profiles.CONTROLLED_START)
+            n['players'][i]['native_profile']=profile
             if 'source_uid'in p:n['players'][i]['source_uid']=integer(p['source_uid'],0,0xffffffff,'源球员UID')
         if 'squad' in t:
             if not isinstance(t['squad'],list):raise ValueError('一线队名单格式无效')
@@ -299,6 +321,13 @@ def validate_scenario(data):
                 ncell['target_position']=c['target_position']
                 if ncell['instructions']['14']==34 and target==255:raise ValueError('指定盯防需要选择对方名单序号')
                 if ncell['instructions']['14']==35 and not ncell['target_position']:raise ValueError('指定盯防需要选择位置')
+    if 'save_morale_fallback' in data:
+        if type(data['save_morale_fallback']) is not bool or 'save_player_state' not in data:
+            raise ValueError('赛前士气默认值仅适用于存档球员状态')
+        normalized['save_morale_fallback']=data['save_morale_fallback']
+    if 'save_player_state' in data:
+        normalized['save_player_state']=player_state.normalize(
+            data['save_player_state'],normalized['teams'],morale_fallback=normalized.get('save_morale_fallback',False))
     if 'native_generation'in data:
         normalized['native_generation']=desktop_generation_protocol.normalize(data['native_generation'],normalized['teams'])
     if 'match_importance' in data:
@@ -333,8 +362,17 @@ def enabled_pool(scenario):
     value=scenario.get('away_tactic_pool')
     return value if isinstance(value,dict)and value.get('enabled')else None
 
+def initial_state_policy(variants):
+    saved = [name for name, scenario in variants if 'save_player_state' in scenario]
+    if saved:
+        return {'id':'save-player-state-v1','save_variants':saved}
+    return {'id':'controlled-start-v3','player_values':copy.deepcopy(profiles.CONTROLLED_START),'morale_verified':True,'cohesion_verified':True}
+
+
 def encode_scenario(data,absolute=False):
     data=validate_scenario(data);records=[]
+    if 'save_player_state' in data:
+        records.append((65,0,0,0,1))
     if 'match_importance' in data:
         records.append((63, 0, 0, 0, data['match_importance']))
     if data['rules']=='game':
@@ -443,6 +481,27 @@ def experiment_name(value, fallback):
         raise ValueError('实验名称须为1–100个可读字符')
     return value.strip()
 
+def new_experiment_name(data, base):
+    name = data.get('name')
+    if name is not None:
+        return {'name': experiment_name(name, base)}
+    return experiment_context.numbered_name(base, JOBS.values())
+
+
+def experiment_workers(data, default=None):
+    mode = data.get('worker_mode', 'manual')
+    if mode == 'auto':
+        budget = data.get('worker_memory_limit_gib')
+        if budget is not None:
+            budget = integer(budget, 1, 1024, '并行内存预算')
+        return automatic_workers(budget)
+    if mode != 'manual':
+        raise ValueError('并行模式无效')
+    limits = worker_limits()
+    return integer(data.get('workers', limits['recommended'] if default is None else default),
+                   1, limits['maximum'], '并行数')
+
+
 MAX_SAVE_OPPONENTS = 120
 MAX_ATTRIBUTE_MATCHES = 100000
 
@@ -479,9 +538,10 @@ def create_save_job(data):
     source=scenario['teams'][0].get('roster_source',{})
     if source!={'id':data['save_id'],'club_uid':own}:raise ValueError('己方阵容与所选存档或球队不一致，请重新载入')
     if reference and reference['teams'][0].get('roster_source')!=source:raise ValueError('对照须来自同一存档和球队，请重新设置对照')
-    workers=integer(data.get('workers',1),1,worker_limits()['maximum'],'并行数')
+    workers=experiment_workers(data, 1)
     event_details=data.get('event_details',True)
     if type(event_details)is not bool: raise ValueError('事件明细开关无效')
+    event_telemetry=event_telemetry_requested(data,event_details)
     with LOCK:
         desktop_engine.require_available(ENGINE_COMPATIBILITY)
         if any(j['status']in ('queued','running')for j in JOBS.values()):raise ValueError('已有比赛运行中')
@@ -490,10 +550,12 @@ def create_save_job(data):
              'workers':workers,'completed':0,'total':len(selected)*match_count*(2 if reference else 1),
              'runs':[],'metrics':{},'failures':[],'active':[],'created':time.time(),
              'output_dir':str(directory),'_dir':directory,'_cancel':False,
-             'name':experiment_name(data.get('name'),f"{scenario['teams'][0]['name']} · {len(selected)}队"),
+             **new_experiment_name(data, scenario['teams'][0].get('tactic_name')),
              'experiment_type':'save_opponents','schedule':{},'variant_names':{},'team_names':{},
-             'mode':'comparison'if reference else'single','event_details':event_details,'test_rounds':rounds,'seed_mode':seed_mode,
-             'match_conditions':experiment_conditions(scenario,reference)}
+             'mode':'comparison'if reference else'single','event_details':event_details,'event_telemetry':event_telemetry,'test_rounds':rounds,'seed_mode':seed_mode,
+             'match_conditions':experiment_conditions(scenario,reference),
+             'tactic_snapshots':{label:experiment_context.tactic_description(item)
+                                 for label,item in (('A',reference),('B',scenario)) if item is not None}}
         JOBS[key]=job;persist(job)
     def stage(text):
         with LOCK:
@@ -547,19 +609,22 @@ def create_save_job(data):
                 provenance={'host_sha256':desktop_engine.sha(native_host()),
                     'fixture_sha256':hashlib.sha256((NATIVE/'fixtures/match.pkm').read_bytes()).hexdigest(),
                     'native_dll_sha256':ENGINE_DLL_SHA256,'engine_resource_fingerprint':ENGINE_COMPATIBILITY['resource_fingerprint'],
-                    'engine_compatibility':copy.deepcopy(ENGINE_COMPATIBILITY),'seed_mode':seed_mode,'seeds':seeds,'event_details':event_details,
+                    'engine_compatibility':copy.deepcopy(ENGINE_COMPATIBILITY),'seed_mode':seed_mode,'seeds':seeds,'event_details':event_details,'event_telemetry':event_telemetry,
                     'config_hashes':{v:hashlib.sha256((directory/f'{v}.bin').read_bytes()).hexdigest()for v,_ in variants},
                     'save_source':{k:source[k]for k in ['id','source','source_sha256','date','build']},'schedule':schedule,
                     'test_rounds':rounds,'opposition_disabled':bool(rounds)}
                 (directory/'provenance.json').write_text(json.dumps(provenance,ensure_ascii=False),encoding='utf8')
                 prepared={'batch_schema':1,'workers':workers,'failures':[],'active':[],'id':key,'status':'queued','completed':0,
                     'total':len(seeds)*len(variants),'runs':[],'metrics':{},'created':time.time(),'output_dir':str(directory),'_dir':directory,
-                    'name':experiment_name(data.get('name'),f"{scenario['teams'][0]['name']} · {len(selected)}队 · {count}场/队"),
-                    'experiment_type':'save_opponents','schedule':schedule,'event_details':event_details,
+                    'experiment_type':'save_opponents','schedule':schedule,'event_details':event_details,'event_telemetry':event_telemetry,
                     'engine_compatibility':copy.deepcopy(ENGINE_COMPATIBILITY),'runtime_mode':'reused_native_worker','jobs_per_native_session':64,
-                    'initial_state_policy':{'id':'controlled-start-v3','player_values':copy.deepcopy(profiles.CONTROLLED_START),'morale_verified':True,'cohesion_verified':True},
+                    'initial_state_policy':initial_state_policy(variants),
                     'mode':'comparison'if reference else'single','variant_names':{v:f"{schedule[v]['opponent']} · {'主场'if schedule[v]['venue']=='H'else'客场'} · {schedule[v]['group']}"for v,_ in variants},
-                    'team_names':{v:[t['name']for t in s['teams']]for v,s in variants}}
+                    'team_names':{v:[t['name']for t in s['teams']]for v,s in variants},
+                    'comparison_context':experiment_context.comparison_context(
+                        scenario, ENGINE_COMPATIBILITY, seeds, save=source['source_sha256'],
+                        opponents=[choice['key'] for choice in selected],
+                        rounds=rounds, fixture=provenance['fixture_sha256'])}
                 prepared['created']=job['created'];job.update(prepared);job['preparing']=False;job['stage']=None;persist(job)
             execute(job,variants,seeds)
         except CancelledError:
@@ -990,6 +1055,7 @@ def execute(job,scenarios,seeds):
                     task = {'key':f'{label}:{seed}', 'variant':label, 'seed':seed,
                             'position_names':{p['mask']:p['id'] for p in POSITIONS.values()},
                             'episode':job.get('episode_settings'), 'event_details':job.get('event_details',True),
+                            'event_telemetry':job.get('event_telemetry',False),
                             'path':job['_dir']/f'{index:04d}_{label}_seed_{seed}.jsonl'}
                     if pool_variants:
                         entry_index=job['_pool_draws'][str(seed)]
@@ -1119,7 +1185,9 @@ def resume_job(job,workers):
         raise ValueError('战术实验方案已改变，无法续跑')
     if job.get('attribute_screen')!=provenance.get('attribute_screen'):raise ValueError('属性实验方案已改变，无法续跑')
     if job.get('test_rounds',[])!=provenance.get('test_rounds',[]):raise ValueError('两轮种子计划已改变，不能混合续跑')
-    if job.get('event_details',True)!=provenance.get('event_details',True):raise ValueError('事件采集模式与原任务不同，不能混合续跑')
+    if (job.get('event_details',True)!=provenance.get('event_details',True) or
+        job.get('event_telemetry',False)!=provenance.get('event_telemetry',False)):
+        raise ValueError('事件采集模式与原任务不同，不能混合续跑')
     if provenance.get('native_dll_sha256')!=ENGINE_DLL_SHA256 or provenance.get('engine_resource_fingerprint')!=ENGINE_COMPATIBILITY['resource_fingerprint']:raise ValueError('实际引擎或比赛资源与本实验不同，请新建实验以免混合结果')
     for name,path in [('host_sha256',native_host()),('fixture_sha256',NATIVE/'fixtures/match.pkm')]:
         if provenance[name]!=hashlib.sha256(path.read_bytes()).hexdigest():raise ValueError('引擎或比赛样本已改变，请新建实验以免混合结果')
@@ -1211,7 +1279,7 @@ class TacticsApi:
         if path=='/api/catalog':return self.send(CATALOG)
         if path=='/api/defaults':return self.send(DEFAULT)
         if path=='/api/phase-defaults':return self.send(phase_inputs.pack(DEFAULT,CATALOG))
-        if path=='/api/status':return self.send({'engine':'original_native','engine_compatibility':ENGINE_COMPATIBILITY,'server_pid':os.getpid(),'application_version':'v1118.1','execution_available':execution_available(),'fmf_version_validation':'original_game_reader','fixture_me_version':'26.8.0.0','independent':True,'team_groups':len(GROUPS),'team_options':sum(len(g['options'])for g in GROUPS.values()),'player_groups':17,'roles':79,'batch':{'max_matches_per_variant':10000,**worker_limits(),'isolation':'bounded_reused_native_sessions','jobs_per_native_session':None,'session_policy':'remaining_batch_lane_when_supported','postprocess_workers':2,'whole_match_automatic_retries':0}})
+        if path=='/api/status':return self.send({'engine':'original_native','engine_compatibility':ENGINE_COMPATIBILITY,'server_pid':os.getpid(),'application_version':'v1211','event_telemetry_available':ENGINE_DLL_SHA256 in TELEMETRY_DLLS,'execution_available':execution_available(),'fmf_version_validation':'original_game_reader','fixture_me_version':'26.8.0.0','independent':True,'team_groups':len(GROUPS),'team_options':sum(len(g['options'])for g in GROUPS.values()),'player_groups':17,'roles':79,'batch':{'max_matches_per_variant':10000,**worker_limits(),'isolation':'bounded_reused_native_sessions','jobs_per_native_session':None,'session_policy':'remaining_batch_lane_when_supported','postprocess_workers':2,'whole_match_automatic_retries':0}})
         if path=='/api/save/status':
             query=parse_qs(urlparse(self.path).query)
             try: return self.send(SAVE_LIBRARY.status(query.get('id',[None])[0]))
@@ -1255,7 +1323,7 @@ class TacticsApi:
             try:return self.send(desktop_player_display.result_labels(SAVE_LIBRARY,directory,variants))
             except (OSError,ValueError) as error:return self.send({'error':str(error)},400)
         if len(parts)==3 and parts[:2]==['api','jobs']:
-            # PT 2.0: serialise outside the global lock. Opening a 17 MB result
+            # PT: serialise outside the global lock. Opening a 17 MB result
             # while a batch ran used to stall result ingestion for seconds.
             with LOCK:
                 job=JOBS.get(parts[2])
@@ -1265,8 +1333,11 @@ class TacticsApi:
                 response={k:v for k,v in job.items()if not k.startswith('_')and(k!='runs'or not(unchanged or delta))};response['runs_unchanged']=unchanged
                 if 'runs' in response:response['runs']=list(response['runs'])
                 if delta and not unchanged:response['runs_delta']=[r for r in job['runs']if r['sequence']>int(progress[0])]
+                if 'tactic_snapshots' not in response and not (job.get('attribute_screen') or job.get('tactical_screen')):
+                    if '_old_tactics' not in job:job['_old_tactics']=experiment_context.old_tactics(job)
+                    response['tactic_snapshots']=job['_old_tactics']
                 body=json.dumps(response,ensure_ascii=False).encode('utf8') if job.get('status') in ('queued','running') else None
-            return self.send(body if body is not None else response)
+            return self.send(body if body is not None else copy.deepcopy(response))
         if len(parts)>=3 and parts[:2]==['api','jobs']:
             with LOCK:
                 job=JOBS.get(parts[2])
@@ -1278,6 +1349,13 @@ class TacticsApi:
                         if p.exists():package['scenarios'][variant]=phase_inputs.pack(json.loads(p.read_text(encoding='utf8')),CATALOG)
                     package['provenance']=json.loads((job['_dir']/'provenance.json').read_text(encoding='utf8'))
                     return self.send(package)
+                if len(parts)==5 and parts[3]=='events':
+                    run=next((r for r in job['runs'] if r['log']==parts[4] and r.get('event_telemetry')),None)
+                    if run is None:return self.send({'error':'逐事件日志不存在'},404)
+                    artifact=job['_dir']/run['event_telemetry']['filename']
+                    if not artifact.is_file():return self.send({'error':'逐事件日志不存在'},404)
+                    with gzip.open(artifact,'rb') as stream:
+                        return self.send(stream.read(),kind='application/x-ndjson; charset=utf-8')
                 if len(parts)==5 and parts[3]=='logs':
                     name=parts[4]
                     if name not in [r['log']for r in job['runs']]:return self.send({'error':'日志不存在'},404)
@@ -1311,7 +1389,9 @@ class TacticsApi:
                     provenance_source = provenance.get('save_source')
                     retest_fixture = {**spec,'group':'B'}
                     data = {'scenario':snapshot,'seeds':seeds,'workers':data.get('workers',1),
-                            'event_details':old.get('event_details',True),
+                            'worker_mode':data.get('worker_mode','manual'),
+                            'worker_memory_limit_gib':data.get('worker_memory_limit_gib'),
+                            'event_details':old.get('event_details',True),'event_telemetry':old.get('event_telemetry',False),
                             'name':f"{spec['opponent']} · {'主场' if spec['venue']=='H' else '客场'}复测 · {count}场"}
                     path = '/api/run'
             if path=='/api/jobs/rename':
@@ -1410,7 +1490,8 @@ class TacticsApi:
                     ENGINE_DLL_SHA256=ENGINE_COMPATIBILITY['actual_dll_sha256']
                     apply_engine_policy(ENGINE_COMPATIBILITY)
                     (RUNS.parent/'game-root.txt').write_text(selected,encoding='utf-8-sig')
-                    return self.send({**ENGINE_COMPATIBILITY,'execution_available':execution_available()})
+                    return self.send({**ENGINE_COMPATIBILITY,'execution_available':execution_available(),
+                                      'event_telemetry_available':ENGINE_DLL_SHA256 in TELEMETRY_DLLS})
             if path in ('/api/import-fmf','/api/pool/import-fmf','/api/export-fmf','/api/export-setpiece'):
                 desktop_engine.require_available(ENGINE_COMPATIBILITY)
             if path=='/api/import-fmf':return self.send(import_fmf(data))
@@ -1427,6 +1508,7 @@ class TacticsApi:
                 if SAVE_LIBRARY.active:raise ValueError('请等待存档及历史输入解析完成后运行比赛')
                 event_details=data.get('event_details',True)
                 if type(event_details)is not bool:raise ValueError('事件明细开关必须为布尔值')
+                event_telemetry=event_telemetry_requested(data,event_details,path=='/api/run')
                 if path=='/api/run-episodes'and not event_details:raise ValueError('定位球片段需要事件明细；快速模式仅适用于整场比赛')
                 scenario=validate_scenario(data['scenario']);reference=validate_scenario(data['reference']) if data.get('reference')else None
                 if path=='/api/run-episodes'and(enabled_pool(scenario)or enabled_pool(reference)):
@@ -1453,7 +1535,7 @@ class TacticsApi:
                     seed_mode,seeds=match_seeds(data,seed_count)
                 else:
                     seed_mode,seeds=match_seeds(data)
-                workers=integer(data.get('workers',worker_limits()['recommended']),1,worker_limits()['maximum'],'并行数')
+                workers=experiment_workers(data)
                 if tactical_details is None:
                     variants=[('A',reference),('B',scenario)]if reference else[('B',scenario)]
                 screen_details=None
@@ -1491,6 +1573,7 @@ class TacticsApi:
                     provenance={'host_sha256':desktop_engine.sha(native_host()),'fixture_sha256':hashlib.sha256((NATIVE/'fixtures/match.pkm').read_bytes()).hexdigest(),'native_dll_sha256':ENGINE_DLL_SHA256,'engine_compatibility':copy.deepcopy(ENGINE_COMPATIBILITY),'engine_resource_fingerprint':ENGINE_COMPATIBILITY['resource_fingerprint'],'seeds':seeds,'fixture_me_version':'26.8.0.0','config_hashes':{label:hashlib.sha256((directory/f'{label}.bin').read_bytes()).hexdigest()for label,_ in variants}}
                     if retest_fixture and provenance_source:provenance['save_source']=provenance_source
                     provenance['event_details']=event_details
+                    provenance['event_telemetry']=event_telemetry
                     provenance['seed_mode']=seed_mode
                     if tactical_details is not None:
                         provenance['tactical_screen']=tactical_details
@@ -1506,21 +1589,24 @@ class TacticsApi:
                         provenance['configs']=copy.deepcopy(configs)
                     (directory/'provenance.json').write_text(json.dumps(provenance,indent=2),encoding='utf8')
                     job={'batch_schema':1,'workers':workers,'failures':[],'active':[],'id':key,'status':'queued','completed':0,'total':len(seeds)*len(variants),'runs':[],'metrics':{},'created':time.time(),'output_dir':str(directory),'_dir':directory,'seed_mode':seed_mode}
-                    job['name']=experiment_name(data.get('name'),f"{scenario['teams'][0]['name']} · {scenario['teams'][0].get('tactic_name') or '战术实验'} · {len(seeds)}场")
+                    tested_side=episode['tested_side'] if episode else (retest_fixture['tested_side'] if retest_fixture else 0)
+                    name_base=scenario['teams'][tested_side].get('tactic_name')
+                    if tactical_details is not None:name_base=tactical_analysis.LABELS[tactical_details['kind']]
+                    if screen_details is not None:name_base='属性实验室'
+                    job.update(new_experiment_name(data, name_base))
                     job['event_details']=event_details
+                    job['event_telemetry']=event_telemetry
                     job['match_conditions']=experiment_conditions(scenario,reference)
                     job['engine_compatibility']=copy.deepcopy(ENGINE_COMPATIBILITY)
                     job['runtime_mode']='isolated_native_episode'if episode else'reused_native_worker'
                     job['jobs_per_native_session']=1 if episode else 64
-                    job['initial_state_policy']={'id':'controlled-start-v3','player_values':copy.deepcopy(profiles.CONTROLLED_START),'morale_verified':True,'cohesion_verified':True}
+                    job['initial_state_policy']=initial_state_policy(variants)
                     job['mode']='comparison'if reference else'single';job['variant_names']={label:item['teams'][0].get('tactic_name','')for label,item in variants}
                     job['team_names']={label:[t['name']for t in item['teams']]for label,item in variants}
                     if tactical_details is not None:
                         job.update(experiment_type='tactical_screen', tactical_screen=tactical_details,total=total)
-                        job['name']=experiment_name(data.get('name'), tactical_analysis.LABELS[tactical_details['kind']])
                     if screen_details is not None:
                         job.update(experiment_type='attribute_screen',attribute_screen=copy.deepcopy(screen_details),total=total)
-                        job['name']=experiment_name(data.get('name'),scenario['teams'][screen_details['side']]['name']+' · 属性实验室')
                     if retest_fixture:
                         job.update(experiment_type='save_opponents',schedule={'B':retest_fixture},
                                    retest_source=retest_source)
@@ -1528,10 +1614,18 @@ class TacticsApi:
                     elif pool:
                         job['tactic_pool']={**pool_summary,'draws':{'total':len(pool_draws),'counts':{str(index):0 for index in range(len(pool['entries']))}}}
                         job['_pool_variants']=expanded;job['_pool_draws']={str(seed):index for seed,index in pool_draws.items()}
+                    if tactical_details is None and screen_details is None:
+                        job['tactic_snapshots']={label:experiment_context.tactic_description(
+                            item, tested_side, include_opponent=retest_fixture is None and not pool)
+                            for label,item in variants}
+                        if not episode and not retest_fixture:
+                            job['comparison_context']=experiment_context.comparison_context(
+                                scenario, ENGINE_COMPATIBILITY, seeds, pool_draws=pool_draws,
+                                fixture=provenance['fixture_sha256'])
                     JOBS[key]=job;persist(job);POOL.submit(execute,job,variants,seeds)
                     return self.send({'id':key},202)
             if path=='/api/resume':
-                workers=integer(data.get('workers',worker_limits()['recommended']),1,worker_limits()['maximum'],'并行数')
+                workers=experiment_workers(data)
                 with LOCK:
                     desktop_engine.require_available(ENGINE_COMPATIBILITY)
                     if any(j['status']in ('queued','running')for j in JOBS.values()):return self.send({'error':'已有比赛运行中'},409)
@@ -1563,6 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
         'batch.js', 'style.css', 'save-mode.js', 'save-mode.css', 'engine-settings.js',
         'squad-editor.js', 'tactic-pool.js', 'tactic-library.js', 'i18n.js', 'i18n-en.js',
         'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'manual.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
+        'experiment-results.js',
     }
 
     def send(self, value, status=200, kind='application/json; charset=utf-8'):
