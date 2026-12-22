@@ -514,6 +514,8 @@ def experiment_conditions(scenario, reference):
     }
 
 
+MAX_EXTRA_TACTICS=6                                       # PT 5T: A, B e mais seis (C a H) no mesmo teste
+
 def create_save_job(data):
     import desktop_early_stop as early
     desktop_engine.require_available(ENGINE_COMPATIBILITY)
@@ -521,7 +523,14 @@ def create_save_job(data):
     if SAVE_LIBRARY.active: raise ValueError('请等待存档／对手解析完成')
     scenario=validate_scenario(data['scenario'])
     reference=validate_scenario(data['reference']) if data.get('reference') else None
-    if enabled_pool(scenario)or enabled_pool(reference):raise ValueError('随机客队战术池仅支持自由推演，存档对战不可用')
+    # PT 5T: 'extras' leva mais taticas (C, D, E...) para o mesmo teste; sem ele tudo segue igual ao original.
+    extras=data.get('extras') or []
+    if not isinstance(extras,list) or len(extras)>MAX_EXTRA_TACTICS:raise ValueError(f'extras aceita no maximo {MAX_EXTRA_TACTICS} taticas')
+    if extras and reference is None:raise ValueError('extras exige a tatica de referencia (A)')
+    if extras and data.get('two_rounds'):raise ValueError('extras nao funciona com o teste em duas rodadas')
+    if extras and data.get('early_stop'):raise ValueError('extras nao funciona com a parada antecipada')
+    groups=([('A',reference)] if reference else [])+[('B',scenario)]+[(chr(67+i),validate_scenario(item)) for i,item in enumerate(extras)]
+    if any(enabled_pool(item) for _,item in groups):raise ValueError('随机客队战术池仅支持自由推演，存档对战不可用')
     own=integer(data.get('club_uid'),0,0xffffffff,'己方球队')
     selected=data.get('opponents')
     if not isinstance(selected,list) or not 1<=len(selected)<=MAX_SAVE_OPPONENTS or len({v['key'] for v in selected})!=len(selected):
@@ -539,9 +548,10 @@ def create_save_job(data):
     if type(early_stop)is not bool:raise ValueError('A parada antecipada deve ser verdadeiro ou falso')
     # PT 3.1: só faz sentido com referência A e numa rodada única.
     early_stop={'looks':early.plan(len(seeds),len(selected)*4),'history':[],'stopped':None} if early_stop and reference and not two_rounds else None
-    require_space(RUNS,additional_bytes=len(selected)*match_count*(2 if reference else 1)*3*1024**2)
+    require_space(RUNS,additional_bytes=len(selected)*match_count*len(groups)*3*1024**2)
     source=scenario['teams'][0].get('roster_source',{})
     if source!={'id':data['save_id'],'club_uid':own}:raise ValueError('己方阵容与所选存档或球队不一致，请重新载入')
+    if any(item['teams'][0].get('roster_source')!=source for item in extras):raise ValueError('todas as taticas precisam ser do mesmo save e time')
     if reference and reference['teams'][0].get('roster_source')!=source:raise ValueError('对照须来自同一存档和球队，请重新设置对照')
     workers=experiment_workers(data, 1)
     event_details=data.get('event_details',True)
@@ -552,15 +562,14 @@ def create_save_job(data):
         if any(j['status']in ('queued','running')for j in JOBS.values()):raise ValueError('已有比赛运行中')
         key=secrets.token_hex(6);directory=RUNS/f'{datetime.now():%Y%m%d_%H%M%S}_{key}';directory.mkdir()
         job={'batch_schema':1,'id':key,'status':'queued','preparing':True,'stage':'正在准备同联赛对手',
-             'workers':workers,'completed':0,'total':len(selected)*match_count*(2 if reference else 1),
+             'workers':workers,'completed':0,'total':len(selected)*match_count*len(groups),
              'runs':[],'metrics':{},'failures':[],'active':[],'created':time.time(),
              'output_dir':str(directory),'_dir':directory,'_cancel':False,
              **new_experiment_name(data, scenario['teams'][0].get('tactic_name')),
              'experiment_type':'save_opponents','schedule':{},'variant_names':{},'team_names':{},
              'mode':'comparison'if reference else'single','event_details':event_details,'event_telemetry':event_telemetry,'test_rounds':rounds,'seed_mode':seed_mode,'early_stop':early_stop,
-             'match_conditions':experiment_conditions(scenario,reference),
-             'tactic_snapshots':{label:experiment_context.tactic_description(item)
-                                 for label,item in (('A',reference),('B',scenario)) if item is not None}}
+             'match_conditions':{**experiment_conditions(scenario,reference),**{label:experiment_conditions(item,None)['B'] for label,item in groups if label>'B'}},
+             'tactic_snapshots':{label:experiment_context.tactic_description(item) for label,item in groups}}
         JOBS[key]=job;persist(job)
     def stage(text):
         with LOCK:
@@ -583,7 +592,7 @@ def create_save_job(data):
                 team=SAVE_LIBRARY.opponent_team(data['save_id'],opponent.get('fixture_key',opponent['key']),opponent['side'],scenario['teams'][0])
                 opponent={**opponent,'match_roster_count':team.get('roster_size',len(team['players'])),'cache_roster_count':team.get('roster_size',len(team['players']))}
                 for venue in ['H','A']:
-                    for group,source in ([('A',reference),('B',scenario)] if reference else [('B',scenario)]):
+                    for group,source in groups:
                         target=copy.deepcopy(source)
                         target.pop('native_generation',None)
                         match_opposition(target['teams'][0],target['teams'][1],team,data['save_id'])
@@ -982,7 +991,7 @@ def update_metrics(job,scenarios):
                     possession=sum(a['possession']for a,b in stats)/len(stats),shots=sum(a['shots']for a,b in stats)/len(stats),
                     pass_completion=sum(a['completed_passes']for a,b in stats)/max(1,sum(a['passes']for a,b in stats)))
             return value
-        groups=['A','B'] if job['mode']=='comparison' else ['B']
+        groups=(['A','B'] if job['mode']=='comparison' else ['B'])+sorted({v['group'] for v in job['schedule'].values()}-{'A','B'})
         job['metrics']={g:save_metrics([r for r in job['runs'] if job['schedule'][r['variant']]['group']==g]) for g in groups}
         if job.get('test_rounds'):
             by_round={}

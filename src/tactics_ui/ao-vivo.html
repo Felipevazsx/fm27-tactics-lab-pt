@@ -11,6 +11,8 @@ main{max-width:1100px;margin:0 auto;padding:24px 20px 48px}h1{font-size:22px;mar
 .key{display:inline-block;width:22px;border-top:3px solid var(--b);vertical-align:middle;margin-right:6px}.key.a{border-top:3px dotted var(--a)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px 8px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{font-weight:600;color:var(--muted);font-size:13px}
 .scroll{overflow-x:auto}svg{width:100%;height:auto;display:block}svg text{font:13px "Segoe UI",sans-serif;fill:var(--muted)}
+.tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;box-shadow:0 4px 14px #0002;white-space:nowrap}
+.plot{position:relative}.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 10px;font-size:13px}.dot{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px}
 </style></head><body><main>
 <h1 id="name">Carregando…</h1><div id="state" class="muted" role="status"></div><div class="bar"><i id="bar" style="width:0"></i></div><div id="eta" class="muted"></div>
 <div id="verdict" class="card" hidden></div><div id="body"></div></main>
@@ -21,15 +23,50 @@ const f=(v,d=2)=>v==null?'–':Number(v).toFixed(d).replace('.',','),sg=v=>v==nu
 const status={queued:'Na fila',running:'Rodando',complete:'Concluído',cancelled:'Cancelado',error:'Erro',interrupted:'Interrompido'};
 const wanted=new URLSearchParams(location.search).get('id');
 const pct=(g,k)=>g?f(100*(g[k]||0)/g.n,1)+'%':'–',pj=g=>g?(3*g.w+g.d)/g.n:null;
+const COR={B:'#257de0',A:'#d9571a',C:'#00b894',D:'#f2a600',E:'#ee7fac',F:'#008a17',G:'#6a4ce2',H:'#ec4647'},grupos=d=>Object.keys(d.groups).sort();
+// Nomes dos testes em lote: "... com 00+08+09 #1" vira "Combinação 08"; "FINAL B M1 e Tal #1" vira "Tal".
+function nome(d,g){const t=d.tactics[g],m=/^(.*?)\s*#(\d+)$/.exec(t||'');if(!m)return t||(g==='A'?'Referência':g==='B'?'Tática nova':'Tática '+g);
+ const lista=/(\d\d(?:\+\d\d)+)$/.exec(m[1]);if(lista)return'Combinação '+lista[1].split('+')[m[2]];
+ const fim=/FINAL [AB] (.+)$/.exec(m[1]);if(fim)return fim[1].split(' e ')[m[2]]||fim[1];return t}
 function chart(d){
- const W=1000,H=320,L=48,R=16,T=14,B=34,s=d.series,max=Math.max(d.total,1);
- const top=Math.min(3,Math.max(1,Math.ceil(Math.max(...s.flatMap(p=>[p.A??0,p.B??0]))*4)/4+.25));
- const x=n=>L+(W-L-R)*n/max,y=v=>T+(H-T-B)*(1-v/top);let o='';
- for(let i=0;i<=4;i++){const v=top*i/4;o+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#dfe6df"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${f(v)}</text>`}
- for(let n=0;n<=max;n+=Math.max(300,Math.ceil(max/3000)*300))o+=`<text x="${x(n)}" y="${H-10}" text-anchor="middle">${n}</text>`;
- const line=(k,c,dash)=>{const p=s.filter(q=>q[k]!=null);if(!p.length)return'';const e=p[p.length-1];
-  return`<polyline fill="none" stroke="${c}" stroke-width="3" stroke-linejoin="round" ${dash} points="${p.map(q=>x(q.games)+','+y(q[k])).join(' ')}"/><circle cx="${x(e.games)}" cy="${y(e[k])}" r="5" fill="${c}" stroke="#fff" stroke-width="2"/>`};
- return`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Pontos por jogo acumulados conforme os jogos terminam">${o}${line('A','#d9571a','stroke-dasharray="3 6" stroke-linecap="round"')}${line('B','#257de0','')}</svg>`}
+ const W=1000,H=360,L=48,R=16,T=14,B=34,gs=grupos(d),s=d.series,max=Math.max(d.total,1);
+ // O começo oscila muito: a escala usa só o trecho depois dos primeiros 10% e as linhas são cortadas na moldura.
+ const firme=s.filter(p=>p.games>=s[s.length-1].games*.1),vs=firme.flatMap(p=>gs.map(g=>p[g]).filter(v=>v!=null));
+ const passo=Math.max(...vs)-Math.min(...vs)>.8?.25:.1,lo=Math.max(0,Math.floor((Math.min(...vs)-.03)/passo)*passo),hi=Math.min(3,Math.max(lo+4*passo,Math.ceil((Math.max(...vs)+.03)/passo)*passo));
+ const x=n=>L+(W-L-R)*n/max,y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));let o='';
+ for(let v=lo;v<=hi+1e-9;v+=passo)o+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#dfe6df"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${f(v)}</text>`;
+ const marca=[50,100,150,300,600,1200,3000,6000].find(k=>max/k<=8)||Math.ceil(max/8);
+ for(let n=0;n<=max;n+=marca)o+=`<text x="${x(n)}" y="${H-10}" text-anchor="middle">${n}</text>`;
+ const line=g=>{const p=s.filter(q=>q[g]!=null);if(!p.length)return'';const e=p[p.length-1],dash=g==='A'?'stroke-dasharray="3 6" stroke-linecap="round"':'';
+  return`<polyline clip-path="url(#moldura)" fill="none" stroke="${COR[g]}" stroke-width="${gs.length>2?2:3}" stroke-linejoin="round" ${dash} points="${p.map(q=>x(q.games)+','+y(q[g])).join(' ')}"/><circle cx="${x(e.games)}" cy="${y(e[g])}" r="5" fill="${COR[g]}" stroke="#fff" stroke-width="2"/>`};
+ escala={d,gs,x,L,R,W};
+ return`<div class="legend">${gs.map(g=>`<span><i class="dot" style="background:${COR[g]}"></i>${esc(nome(d,g))}</span>`).join('')}</div><div class="plot"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Pontos por jogo acumulados de cada tática conforme os jogos terminam"><clipPath id="moldura"><rect x="${L}" y="${T}" width="${W-L-R}" height="${H-T-B}"/></clipPath>${o}${gs.map(line).join('')}<line id="mira" y1="${T}" y2="${H-B}" stroke="#5d6d65" visibility="hidden"/></svg><div class="tip" hidden></div></div>`}
+let escala=null,mouse=null;
+function dica(){const p=$('.plot'),t=$('.tip'),m=$('#mira');if(!p||!escala)return;const r=p.getBoundingClientRect();
+ if(!mouse||mouse.x<r.left||mouse.x>r.right||mouse.y<r.top||mouse.y>r.bottom){t.hidden=true;m.setAttribute('visibility','hidden');return}
+ const {d,gs,x,W}=escala,vx=(mouse.x-r.left)*W/r.width,q=d.series.reduce((a,b)=>Math.abs(x(b.games)-vx)<Math.abs(x(a.games)-vx)?b:a),px=x(q.games);
+ m.setAttribute('x1',px);m.setAttribute('x2',px);m.setAttribute('visibility','visible');
+ t.innerHTML=`<b>${q.games} jogos no total</b>`+gs.filter(g=>q[g]!=null).sort((a,b)=>q[b]-q[a]).map(g=>`<br><i class="dot" style="background:${COR[g]}"></i>${esc(nome(d,g))}: ${f(q[g])}`).join('');
+ t.hidden=false;const l=px*r.width/W;t.style.top='8px';t.style.left=(l+t.offsetWidth+20>r.width?l-t.offsetWidth-12:l+12)+'px'}
+addEventListener('pointermove',e=>{mouse={x:e.clientX,y:e.clientY};dica()});
+// Reserva: monta o mesmo resumo aqui na página se o servidor aberto ainda não souber resumir mais de duas táticas.
+function resumo(j){
+ const b={...j,failures:(j.failures||[]).length,tactics:Object.fromEntries(Object.entries(j.tactic_snapshots||{}).map(([g,v])=>[g,v?.name]))},sch=j.schedule||{};
+ if(j.experiment_type!=='save_opponents'||!Object.keys(sch).length)return{...b,supported:false};
+ const total={},opp={},series=[],milestones=[],pares={},vs={},passo=Math.max(12,Math.ceil((j.total||1)/150)),runs=[...(j.runs||[])].sort((a,b)=>a.sequence-b.sequence);
+ const soma=(o,k,p,c)=>{const t=o[k]??={n:0,w:0,d:0,gf:0,ga:0};t.n++;t.w+=p>c;t.d+=p===c;t.gf+=p;t.ga+=c};
+ const dif=([n,s,q])=>({difference:s/n,margin:1.96*Math.sqrt(Math.max(0,q/n-(s/n)**2)/(n-1))});
+ runs.forEach((r,i)=>{const e=sch[r.variant],g=e.group,sc=r.result.score,[p,c]=e.tested_side?[sc[1],sc[0]]:sc,n=i+1;
+  soma(total,g,p,c);soma(opp[e.opponent]??={},g,p,c);const par=pares[[e.opponent_key,e.venue,r.seed]]??={};par[g]=p>c?3:+(p===c);
+  if('A'in par)for(const h of g==='A'?Object.keys(par).filter(k=>k!=='A'):[g]){const v=par[h]-par.A,t=vs[h]??=[0,0,0];t[0]++;t[1]+=v;t[2]+=v*v}
+  if(n%passo&&n%300&&n!==runs.length)return;
+  const pt={games:n,...Object.fromEntries(Object.entries(total).map(([k,t])=>[k,pj(t)])),...(vs.B?.[0]>1?dif(vs.B):{})};series.push(pt);if(n%300===0)milestones.push(pt)});
+ return{...b,supported:true,versus:Object.fromEntries(Object.entries(vs).filter(([,t])=>t[0]>1).map(([g,t])=>[g,dif(t)])),groups:total,opponents:opp,series,milestones}}
+function varias(d){
+ const gs=grupos(d),vs=d.versus||{},ordem=[...gs].sort((a,b)=>pj(d.groups[b])-pj(d.groups[a])),chave=g=>`<i class="dot" style="background:${COR[g]}"></i>`;
+ return`<div class="card scroll"><h2>Placar das ${gs.length} táticas</h2><table><tr><th>Tática</th><th>Pontos por jogo</th><th>Vitórias</th><th>Gols feitos</th><th>Gols sofridos</th><th>Jogos</th><th>Diferença para ${esc(nome(d,'A'))}</th></tr>${ordem.map(g=>{const t=d.groups[g];return`<tr><td>${chave(g)}${esc(nome(d,g))}</td><td><b>${f(pj(t))}</b></td><td>${pct(t,'w')}</td><td>${f(t.gf/t.n)}</td><td>${f(t.ga/t.n)}</td><td>${t.n}</td><td>${g==='A'?'–':vs[g]?`${sg(vs[g].difference)} ± ${f(vs[g].margin)}`:'–'}</td></tr>`}).join('')}</table></div>
+ <div class="card"><h2>Pontos por jogo, acumulado</h2>${chart(d)}</div>
+ <div class="card scroll"><h2>Pontos por adversário</h2><table><tr><th>Adversário</th>${gs.map(g=>`<th>${chave(g)}${esc(nome(d,g))}</th>`).join('')}</tr>${Object.entries(d.opponents).map(([o,x])=>`<tr><td>${esc(o)}</td>${gs.map(g=>`<td>${f(pj(x[g]))}</td>`).join('')}</tr>`).join('')}</table></div>`}
 function draw(d){
  const run=['queued','running'].includes(d.status);
  $('#name').textContent=d.name||'Experimento '+d.id;document.title=`${d.completed}/${d.total} · Ao vivo`;
@@ -42,12 +79,20 @@ function draw(d){
   v.textContent=t?`Parou cedo, com ${t.games} jogos conferidos dos ${t.planned_total} previstos: ${txt[t.verdict]}.`:!run&&last?(last.verdict?`Fim de todos os jogos: ${txt[last.verdict]}.`:'Fim de todos os jogos: sem diferença comprovada entre as duas.'):last?`Parada antecipada ligada. Última checagem com ${last.games} jogos: ainda não dá para decidir.`:'Parada antecipada ligada. A primeira checagem ainda não aconteceu.'}
  if(!d.supported){$('#body').innerHTML='<div class="card">Este tipo de experimento mostra só o progresso aqui. Os detalhes ficam na tela de resultados do Lab.</div>';return}
  if(!d.series.length){$('#body').innerHTML='<div class="card">Esperando o primeiro jogo terminar.</div>';return}
- const A=d.groups.A,B=d.groups.B,nB=esc(d.tactics.B||'Tática nova'),nA=esc(d.tactics.A||'Referência'),end=d.series[d.series.length-1];
+ if(grupos(d).length>2){$('#body').innerHTML=varias(d);dica();return}
+ const A=d.groups.A,B=d.groups.B,nB=esc(nome(d,'B')),nA=esc(nome(d,'A')),end=d.series[d.series.length-1];
  const kpi=(n,g,c)=>`<div class="card"><span class="key ${c}"></span>${n}<b>${f(pj(g))}</b><span class="muted">pontos por jogo · V ${pct(g,'w')} · E ${pct(g,'d')}<br>gols ${f(g&&g.gf/g.n)} feitos, ${f(g&&g.ga/g.n)} sofridos · ${g?.n||0} jogos</span></div>`;
  $('#body').innerHTML=`<div class="kpis">${kpi(nB,B,'')}${A?kpi(nA,A,'a')+`<div class="card">Diferença (nova − referência)<b>${sg(end.difference)}</b><span class="muted">pontos por jogo, margem de ± ${f(end.margin)}</span></div>`:''}</div>
  <div class="card"><h2>Pontos por jogo, acumulado</h2>${chart(d)}</div>
  ${d.milestones.length?`<div class="card scroll"><h2>A cada 300 jogos</h2><table><tr><th>Jogos</th><th>${nB}</th>${A?`<th>${nA}</th><th>Diferença</th><th>Margem</th>`:''}</tr>${d.milestones.map(m=>`<tr><td>${m.games}</td><td>${f(m.B)}</td>${A?`<td>${f(m.A)}</td><td>${sg(m.difference)}</td><td>± ${f(m.margin)}</td>`:''}</tr>`).join('')}</table></div>`:''}
- <div class="card scroll"><h2>Por adversário</h2><table><tr><th>Adversário</th><th>${nB}: pontos</th><th>vitórias</th>${A?`<th>${nA}: pontos</th><th>vitórias</th>`:''}</tr>${Object.entries(d.opponents).map(([o,g])=>`<tr><td>${esc(o)}</td><td>${f(pj(g.B))}</td><td>${pct(g.B,'w')}</td>${A?`<td>${f(pj(g.A))}</td><td>${pct(g.A,'w')}</td>`:''}</tr>`).join('')}</table></div>`}
-async function tick(){let wait=3000;try{const r=await fetch(wanted?`/api/jobs/${encodeURIComponent(wanted)}/ao-vivo`:'/api/ao-vivo'),d=await r.json();if(!r.ok)throw Error(d.error);draw(d);if(!['queued','running'].includes(d.status))wait=8000}catch(e){$('#state').textContent='Sem resposta do Lab: '+e.message}setTimeout(tick,wait)}
+ <div class="card scroll"><h2>Por adversário</h2><table><tr><th>Adversário</th><th>${nB}: pontos</th><th>vitórias</th>${A?`<th>${nA}: pontos</th><th>vitórias</th>`:''}</tr>${Object.entries(d.opponents).map(([o,g])=>`<tr><td>${esc(o)}</td><td>${f(pj(g.B))}</td><td>${pct(g.B,'w')}</td>${A?`<td>${f(pj(g.A))}</td><td>${pct(g.A,'w')}</td>`:''}</tr>`).join('')}</table></div>`;dica()}
+let reserva='';
+async function busca(){
+ const lista=async()=>{const js=await(await fetch('/api/jobs?brief=1')).json(),viva=j=>['queued','running'].includes(j.status);return wanted||js.sort((a,b)=>viva(b)-viva(a)||b.created-a.created)[0]?.id};
+ if(reserva){const id=await lista();if(id===reserva)return completo(id);reserva=''}
+ let r;try{r=await fetch(wanted?`/api/jobs/${encodeURIComponent(wanted)}/ao-vivo`:'/api/ao-vivo')}catch(e){const id=await lista();if(!id)throw e;const d=await completo(id);reserva=id;return d}
+ const d=await r.json();if(!r.ok)throw Error(d.error);return d}
+async function completo(id){const r=await fetch('/api/jobs/'+encodeURIComponent(id)),j=await r.json();if(!r.ok)throw Error(j.error);return resumo(j)}
+async function tick(){let wait=reserva?5000:3000;try{const d=await busca();draw(d);if(!['queued','running'].includes(d.status))wait=8000}catch(e){$('#state').textContent='Sem resposta do Lab: '+e.message}setTimeout(tick,wait)}
 tick();
 </script></body></html>

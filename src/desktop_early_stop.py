@@ -110,8 +110,7 @@ def live(job, runs, every=300):
     if job.get('experiment_type') != 'save_opponents' or not schedule:
         return {**base, 'supported': False}
     total, opponents, series, milestones, pairs = {}, {}, [], [], {}
-    count = squares = 0
-    delta = 0.
+    versus = {}                                            # PT 5T: cada tática contra a referência A: [n, soma, soma dos quadrados]
     step = max(12, math.ceil((job.get('total') or 1) / 150))
 
     def add(target, score):
@@ -122,6 +121,12 @@ def live(job, runs, every=300):
     def rate(row):
         return round((3 * row['w'] + row['d']) / row['n'], 4) if row else None
 
+    def gap(row):
+        count, delta, squares = row
+        mean = delta / count
+        return {'difference': round(mean, 4), 'margin': round(1.96 * math.sqrt(
+            max(0, squares / count - mean * mean) * count / (count - 1) / count), 4)}
+
     for index, run in enumerate(sorted(runs, key=lambda r: r['sequence']), 1):
         spec = schedule[run['variant']]
         score = run['score'][::-1] if spec['tested_side'] else run['score']
@@ -129,19 +134,18 @@ def live(job, runs, every=300):
         add(opponents.setdefault(spec['opponent'], {}).setdefault(spec['group'], {}), score)
         pair = pairs.setdefault((spec['opponent_key'], spec['venue'], run['seed']), {})
         pair[spec['group']] = 3 if score[0] > score[1] else int(score[0] == score[1])
-        if len(pair) == 2:
-            value = pair['B'] - pair['A']
-            count += 1
-            delta += value
-            squares += value * value
+        for group in ([] if 'A' not in pair else [g for g in pair if g != 'A'] if spec['group'] == 'A' else [spec['group']]):
+            value = pair[group] - pair['A']
+            row = versus.setdefault(group, [0, 0, 0])
+            row[0] += 1
+            row[1] += value
+            row[2] += value * value
         if index % step and index % every and index != len(runs):
             continue
-        point = {'games': index, 'A': rate(total.get('A')), 'B': rate(total.get('B'))}
-        if count > 1:
-            mean = delta / count
-            point.update(difference=round(mean, 4), margin=round(1.96 * math.sqrt(
-                max(0, squares / count - mean * mean) * count / (count - 1) / count), 4))
+        point = {'games': index, 'A': None, 'B': None, **{g: rate(row) for g, row in total.items()}}
+        if versus.get('B', [0])[0] > 1:
+            point.update(gap(versus['B']))
         series.append(point)
         if index % every == 0:
             milestones.append(point)
-    return {**base, 'supported': True, 'groups': total, 'opponents': opponents, 'series': series, 'milestones': milestones}
+    return {**base, 'supported': True, 'versus': {g: gap(row) for g, row in versus.items() if row[0] > 1}, 'groups': total, 'opponents': opponents, 'series': series, 'milestones': milestones}
