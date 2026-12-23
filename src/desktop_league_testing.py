@@ -63,7 +63,7 @@ def load_board(lib,key,club,scenario,side=0,selected=None,substitutes=None):
         values,profile=lib.player_values(person)
         team['squad'].append({'name':person['name'],'source_uid':person['unique_id'],'attributes':values,
                               'initial_attributes':values[:],'native_profile':profile})
-    team['tactic_name']='当前战术板 · 存档真实阵容'
+    team['tactic_name']=scenario['teams'][side].get('tactic_name') or 'Quadro atual · elenco real'
     scenario['teams'][side]=team
     if selected is not None:
         scenario=lib.select_squad(scenario,side,selected,bench_for_selection(team,selected,substitutes),initial=True)
@@ -96,8 +96,9 @@ def opponents(lib,key,own):
     # Human managers have no AI coach preset. Their saved plans are usable and labelled.
     managed = {m['club_uid'] for m in data['managed']}
     for uid in (members & managed)-{own}:
-        stored=next(((i,t) for i,t in enumerate(data['tactics']) if t.get('club_uid')==uid
-                     and t.get('team_slot')==0 and t.get('raw_plan')),None)
+        plans=[(i,t) for i,t in enumerate(data['tactics']) if t.get('club_uid')==uid
+               and t.get('team_slot')==0 and t.get('raw_plan')]
+        stored=next((entry for entry in plans if entry[1].get('selected')),plans[0] if plans else None)
         if not stored or any(r['club_uid']==uid for r in rows):continue
         i,t=stored;c=next(c for c in data['clubs'] if c['uid']==uid)
         token=f'saved-club:{uid}:{i}'

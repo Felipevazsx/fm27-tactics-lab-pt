@@ -99,7 +99,7 @@ api=async function(url,data){
  if((url==='/api/run'||url==='/api/save/run')&&data){
   const complete=!$('#quick-score-mode').checked;
   data={...data,event_details:complete,event_telemetry:complete&&!telemetryToggle.disabled&&telemetryToggle.checked};
-  if(url==='/api/save/run'&&data.reference&&!data.two_rounds)data.early_stop=$('#early-stop').checked;
+  if(url==='/api/save/run'&&data.reference&&!data.two_rounds&&!data.extras?.length)data.early_stop=$('#early-stop').checked;
  }
  return apiBeforeQuickMode(url,data);
 };

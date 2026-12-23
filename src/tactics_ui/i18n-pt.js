@@ -2798,5 +2798,18 @@ window.FM27Portuguese = {
  "同名": "têm o mesmo nome",
  "战术设置有改动": "configuração tática alterada",
  "导出逐事件日志": "Exportar eventos detalhados dos jogos",
- "逐事件": "Eventos dos jogos"
+ "逐事件": "Eventos dos jogos",
+ "存档选中": "Selecionada no save",
+ "请选择存档战术": "Escolha uma tática salva",
+ "载入所选战术": "Carregar tática escolhida",
+ "所选战术尚未载入战术板": "A tática escolhida ainda não foi carregada no quadro",
+ "请先将所选战术载入战术板": "Carregue primeiro a tática escolhida no quadro",
+ "当前游戏或运行时不支持赛季状态回读。请选择已适配的 Steam 安装和带赛季组件的运行时。": "Esta versão do jogo não permite ler o estado dos jogadores entre as partidas.",
+ "此档没有唯一的完整待赛赛季。整季模拟需要联赛首轮前的存档": "Este save não tem uma temporada inteira por jogar. Use um save de antes da 1ª rodada ou escolha só os jogos que faltam.",
+ "此档已经踢过所选赛季的联赛。请选联赛首轮前的存档": "A liga desta temporada já começou neste save. Use um save de antes da 1ª rodada ou escolha só os jogos que faltam.",
+ "这份存档中本队已踢过该季联赛。完整赛季模拟请选首轮前的存档": "A liga desta temporada já começou neste save. Escolha só os jogos que faltam.",
+ "此赛季没有唯一可识别的英超或西甲联赛，请选择对应存档或提供赛事规则": "A simulação de temporada só conhece as regras da Premier League e da La Liga.",
+ "该球队不在此存档的执教名单中": "Você não treina este time neste save.",
+ "对手目录与所选存档不一致": "A lista de adversários é de outro save.",
+ "对手首发或存档球队身份未通过核对": "A escalação do adversário não passou na conferência."
 };

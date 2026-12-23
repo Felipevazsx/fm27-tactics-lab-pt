@@ -62,6 +62,11 @@ def main():
     parser.add_argument("--career", help="Local career and reload branch name")
     parser.add_argument("--calibrate", action="store_true", help="Update career measurements from this save")
     parser.add_argument("--recordings", type=Path, help="Optional directory of original PKMs from this career branch")
+    # PT 3.2: usa a tática do quadro, aceita um plano B por situação e o restante de uma temporada em andamento.
+    parser.add_argument("--board", type=Path, help="Scenario JSON whose team 0 is the tested tactic")
+    parser.add_argument("--board-b", type=Path, help="Scenario JSON used when the plan B rule applies")
+    parser.add_argument("--plan-b", choices=["away","stronger","away_stronger"], default="away")
+    parser.add_argument("--remaining", action="store_true", help="Simulate only the league fixtures not played yet")
     parser.add_argument("--evidence", type=Path, help="Optional in-game clearance dates and competition rules")
     args=parser.parse_args()
     if args.calibrate and not (args.career or "").strip():
@@ -98,7 +103,7 @@ def main():
     app.event_telemetry_requested(dict(event_telemetry=args.event_telemetry), True)
     if not any(row.get("event") == "native_season_state_capability" and row.get("supported") is True
                for row in app.ENGINE_COMPATIBILITY.get("diagnostics", [])):
-        parser.error("当前游戏或运行时不支持赛季状态回读。请选择支持的 Steam 27.1.1 或 27.2.0 安装和带赛季组件的运行时。")
+        parser.error("当前游戏或运行时不支持赛季状态回读。请选择已适配的 Steam 安装和带赛季组件的运行时。")
     from fm27_schedule_roster import select, RotationPolicy
     from fm27_schedule_recovery import predict, signed, models
     lib=app.SAVE_LIBRARY
@@ -157,13 +162,15 @@ def main():
             fixtures=[f for f in dataset["fixtures"] if f["competition_id"]==league["competition_id"]
                       and f["season_start_year"]==league["season"] and f["home_team_slot"]==f["away_team_slot"]==0
                       and club in (f["home_club_uid"],f["away_club_uid"])]
-            if fixtures and all(not f["played"] and f["date"]>=dataset["date"] for f in fixtures):
+            if args.remaining and any(not f["played"] for f in fixtures):
+                upcoming.add(league["season"])
+            elif fixtures and all(not f["played"] and f["date"]>=dataset["date"] for f in fixtures):
                 upcoming.add(league["season"])
         if len(upcoming)!=1:raise ValueError("此档没有唯一的完整待赛赛季。整季模拟需要联赛首轮前的存档")
         args.season=upcoming.pop()
     if not any(t["club_uid"]==club for t in dataset["managed"]):
         raise ValueError("选择的存档没有执教这支球队")
-    if any(f.get("played") and f.get("competition_id") in (7,51) for f in dataset["fixtures"]
+    if not args.remaining and any(f.get("played") and f.get("competition_id") in (7,51) for f in dataset["fixtures"]
            if f.get("season_start_year")==args.season and f.get("home_team_slot")==f.get("away_team_slot")==0
            and club in (f["home_club_uid"],f["away_club_uid"])) and "league" not in policy:
         raise ValueError("此档已经踢过所选赛季的联赛。请选联赛首轮前的存档")
@@ -187,7 +194,17 @@ def main():
                   and str(f["competition_id"]) in cfg["competitions"]),key=lambda f:(f["date"],f["kick_off_time"]))
     if sum(f["competition_id"]==cfg["league"] for f in games)!=cfg["league_length"]:
         raise ValueError("The input calendar does not contain a full league season")
-    if any(f.get("played") for f in dataset["fixtures"] if f.get("season_start_year")==args.season and
+    already=dict(played=0,points=0,gf=0,ga=0)
+    if args.remaining:
+        for f in games:
+            if f.get("played") and f["competition_id"]==cfg["league"]:
+                away=f["away_club_uid"]==club
+                gf,ga=(f["away_goals"],f["home_goals"]) if away else (f["home_goals"],f["away_goals"])
+                already["played"]+=1;already["gf"]+=gf;already["ga"]+=ga
+                already["points"]+=3 if gf>ga else int(gf==ga)
+        games=[f for f in games if not f.get("played")]
+        if not games:raise ValueError("Não há mais jogos de liga por disputar nesta temporada")
+    if not args.remaining and any(f.get("played") for f in dataset["fixtures"] if f.get("season_start_year")==args.season and
            f.get("competition_id")==cfg["league"] and f.get("home_team_slot")==f.get("away_team_slot")==0 and
            club in (f["home_club_uid"],f["away_club_uid"])):
         raise ValueError("这份存档中本队已踢过该季联赛。完整赛季模拟请选首轮前的存档")
@@ -226,11 +243,32 @@ def main():
     if len({(c["club_uid"],c["date"]) for c in changes})!=len(changes):
         raise ValueError("同队同日换帅记录重复")
     changes=sorted(changes,key=lambda c:c["date"])
-    base=lib.load_team(sid,club,args.tactic,None,0,copy.deepcopy(app.DEFAULT))["scenario"]
+    def board_team(path):
+        given=read(path)
+        team=given["teams"][0]
+        names=[p["source_uid"] for p in team["players"][:team["roster_size"]]]
+        starters=[names[i] for i in team["lineup"]]
+        reserves=[u for u in names if u not in starters]
+        loaded=lib.load_team(sid,club,"board",starters,0,given,reserves)["scenario"]
+        loaded["teams"][0]["tactic_name"]=team.get("tactic_name") or "Tática do quadro"
+        return loaded
+    base=(board_team(args.board) if args.board else
+          lib.load_team(sid,club,args.tactic,None,0,copy.deepcopy(app.DEFAULT))["scenario"])
     home=base["teams"][0]
+    base_b=board_team(args.board_b) if args.board_b else None
+    def strength(uid):
+        people=read(folder/f"rosters/{uid}.json")
+        best=sorted((p["ability"]["current"] for p in people if p["team_slot"]==0),reverse=True)[:16]
+        return sum(best)/len(best) if best else 0
+    power={uid:strength(uid) for uid in sorted(rivals)+[club]} if base_b else {}
     roster={r["unique_id"]:r for r in read(folder/f"rosters/{club}.json") if r["team_slot"]==0 and r["unique_id"]}
     preferred=[home["players"][i]["source_uid"] for i in home["lineup"]]
     fields=[p["position"] for p in home["phases"][0]]
+    plans={"A":(base,preferred,fields)}
+    if base_b:
+        team_b=base_b["teams"][0]
+        plans["B"]=(base_b,[team_b["players"][i]["source_uid"] for i in team_b["lineup"]],
+                    [p["position"] for p in team_b["phases"][0]])
     selection=RotationPolicy(cfg["rotation_minutes"],cfg["rotation_rest_hours"])
     model=learned["model"] if calibration else dict(models()[-1],offset={})
     medical_path=folder/"medical"/f"{club}.json"
@@ -280,6 +318,7 @@ def main():
         if any(type(n)!=int or n<0 for n in [red[u],*bans[u].values(),*yellows[u].values()]):
             raise ValueError(f"Invalid initial discipline for {u}")
     rounds=Counter()
+    rounds[str(cfg["league"])]=already["played"]
     totals=Counter()
     league_yellows = league_minutes = 0
     previous=None
@@ -307,6 +346,9 @@ def main():
         comp=str(f["competition_id"])
         rounds[comp]+=1
         eligibility={u:(bans[u][comp]>0 or red[u]>0, bool(unavailable[u] and day<unavailable[u])) for u in roster}
+        stronger=bool(power) and power[rival]>power[club]
+        plan="B" if base_b and {"away":side==1,"stronger":stronger,"away_stronger":side==1 and stronger}[args.plan_b] else "A"
+        base,preferred,fields=plans[plan]
         chosen=select(roster,fields,eligibility,saved_starters=preferred,bench_limit=9,rotation=selection,
                       workload=workload,readiness={u:(v["condition"],-signed(v["fatigue_raw"])) for u,v in state.items()})
         board=lib.select_squad(base,0,chosen["starters"],chosen["bench"])
@@ -428,7 +470,7 @@ def main():
             elif cfg["morale_mode"]=="result_delta":
                 morale[u]=max(1,min(20,morale[u]+shifts[result]))
         stats={t["side"]:t["xg"] for t in run["statistics"]["teams"]}
-        row=dict(opponent_coach=basis,opening_morale=opening_morale,morale_after_result={u:morale[u] for u in nominated},
+        row=dict(plan=plan,stronger_opponent=stronger,opponent_coach=basis,opening_morale=opening_morale,morale_after_result={u:morale[u] for u in nominated},
                  result=result,xg_for_against=[stats[side],stats[1-side]],date=day,kickoff=f["kick_off_time"],competition=int(comp),round=rounds[comp],away=bool(side),
                  opponent=rival,opponent_name=f["home_club_short_name" if side else "away_club_short_name"],score_for_against=[gf,ga],gap_hours=gap,seed=seed,
                  outside_training_gap=gap is not None and not model["hours"][0]<=gap<=model["hours"][1],
@@ -440,7 +482,8 @@ def main():
         if args.event_telemetry:
             row["event_telemetry"]=run["event_telemetry"]
         output.append(row)
-        write(out/"season.json",dict(complete=len(output)==len(games),planned=len(games),club=club,season=args.season,
+        write(out/"season.json",dict(already=already,remaining=args.remaining,plan_b=args.plan_b if base_b else None,
+              tactics={k:v[0]["teams"][0]["tactic_name"] for k,v in plans.items()},complete=len(output)==len(games),planned=len(games),club=club,season=args.season,
               tactic=args.tactic,seed=args.seed,save_id=sid,save_date=dataset["date"],snapshot=dataset["source_sha256"],engine=app.ENGINE_DLL_SHA256,
               calibration=calibration,discipline_observed=dict(yellow=league_yellows,minutes=league_minutes),
               policy=cfg,initial=initial,opening_medical_coverage=medical_coverage,model_trained_through=model["through"],players={u:p["name"] for u,p in roster.items()},

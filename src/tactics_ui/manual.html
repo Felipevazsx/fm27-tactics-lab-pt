@@ -26,7 +26,7 @@ dt{font-weight:600;margin-top:10px}dd{margin:2px 0 0 0;color:#cfd3dc}
 <nav class="toc">
 <b>Sumário</b>
 <a href="#o-que-e">1. O que é</a>
-<a href="#novidades">2. O que mudou na PT 2.0</a>
+<a href="#novidades">2. O que mudou na PT 2.0</a><a href="#novidades-32">2.1 O que mudou na PT 3.2</a>
 <a href="#instalar">3. Instalar e abrir</a>
 <a href="#primeiros">4. Primeiros passos (do save ao primeiro teste)</a>
 <a href="#telas">5. As telas do Lab</a>
@@ -60,6 +60,17 @@ dt{font-weight:600;margin-top:10px}dd{margin:2px 0 0 0;color:#cfd3dc}
 </table>
 <p class="note">A GPU (placa de vídeo) não ajuda: o motor do FM27 é código nativo que roda só na CPU. O que acelera é CPU livre, memória livre e menos programas pesados abertos.</p>
 
+<h2 id="novidades-32">2.1 O que mudou na PT 3.2</h2>
+<ul>
+<li><b>Base v1216.</b> Reconhece também o FM27 27.2.1 e mostra qual tática está selecionada no save.</li>
+<li><b>Pontos esperados.</b> O Lab calcula quantos pontos as chances criadas e cedidas (xG) renderiam em média. A parada antecipada usa isso só para descartar cedo uma tática pior. Para dizer que uma tática é melhor, ainda exige pontos de verdade.</li>
+<li><b>Painel variado de adversários.</b> Em Selecionar adversários, o botão <b>Completar com formações variadas</b> mantém os times já marcados e completa a lista com formações e estilos diferentes.</li>
+<li><b>Nota geral.</b> Na página Ao vivo: 88% dos pontos por jogo mais 12% dos dois piores adversários. Serve para evitar tática que só vai bem contra alguns times.</li>
+<li><b>Até 8 táticas no mesmo teste.</b> Monte a tática no quadro e clique em <b>Guardar tática do quadro no teste</b> (até 6, além da referência A e da B). Todas jogam os mesmos jogos. Nesse modo a parada antecipada e a segunda rodada ficam desligadas.</li>
+<li><b>Elenco ideal e variações.</b> O botão troca os seus jogadores pelos melhores das cinco grandes ligas do save para cada posição e função, em todas as táticas do teste. A escolha usa os atributos que o FM27 destaca em cada função e desconta quem jogaria fora de posição. Dá para limitar a habilidade atual (por exemplo, 160), porque com craques em todas as posições o time ganha quase sempre e as táticas ficam difíceis de separar. O mesmo botão cria até 6 variações, simétricas ou assimétricas, convencionais ou não, com a mentalidade e as instruções de equipe do quadro. Ele também preenche o dever de cada função quando está vazio. O save não muda. A Temporada só aceita o elenco do save. Se você salvou o jogo depois de ler o save no Lab, clique em <b>Ler save</b> antes.</li>
+<li><b>Casa e fora.</b> A página Ao vivo separa os resultados por mando e avisa quando uma tática é comprovadamente melhor só em casa ou só fora.</li>
+<li><b>Temporada.</b> O botão <b>Temporada</b> joga o calendário da liga com cansaço, lesões e suspensões. Dá para usar um plano B fora de casa, contra times mais fortes ou nos dois casos juntos. O Lab roda também sem o plano B, com as mesmas sementes, para medir a diferença. Só conhece as regras da Premier League e da La Liga, e não conta cartões anteriores à data do save. Time mais forte é o que tem média maior de habilidade atual nos 16 melhores jogadores.</li>
+</ul>
 <h2 id="instalar">3. Instalar e abrir</h2>
 <ol>
 <li>Mantenha a pasta <code>FM27-Tactics-Lab-PT</code> inteira (o executável precisa da pasta <code>app</code> ao lado dele). Pode mover a pasta para onde quiser.</li>

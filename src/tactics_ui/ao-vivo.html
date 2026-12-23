@@ -22,7 +22,7 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const f=(v,d=2)=>v==null?'–':Number(v).toFixed(d).replace('.',','),sg=v=>v==null?'–':(v>0?'+':'')+f(v);
 const status={queued:'Na fila',running:'Rodando',complete:'Concluído',cancelled:'Cancelado',error:'Erro',interrupted:'Interrompido'};
 const wanted=new URLSearchParams(location.search).get('id');
-const pct=(g,k)=>g?f(100*(g[k]||0)/g.n,1)+'%':'–',pj=g=>g?(3*g.w+g.d)/g.n:null;
+const pct=(g,k)=>g?f(100*(g[k]||0)/g.n,1)+'%':'–',pj=g=>g?(3*g.w+g.d)/g.n:null,px=g=>g?.xn?g.x/g.xn:null;
 const COR={B:'#257de0',A:'#d9571a',C:'#00b894',D:'#f2a600',E:'#ee7fac',F:'#008a17',G:'#6a4ce2',H:'#ec4647'},grupos=d=>Object.keys(d.groups).sort();
 // Nomes dos testes em lote: "... com 00+08+09 #1" vira "Combinação 08"; "FINAL B M1 e Tal #1" vira "Tal".
 function nome(d,g){const t=d.tactics[g],m=/^(.*?)\s*#(\d+)$/.exec(t||'');if(!m)return t||(g==='A'?'Referência':g==='B'?'Tática nova':'Tática '+g);
@@ -62,11 +62,20 @@ function resumo(j){
   if(n%passo&&n%300&&n!==runs.length)return;
   const pt={games:n,...Object.fromEntries(Object.entries(total).map(([k,t])=>[k,pj(t)])),...(vs.B?.[0]>1?dif(vs.B):{})};series.push(pt);if(n%300===0)milestones.push(pt)});
  return{...b,supported:true,versus:Object.fromEntries(Object.entries(vs).filter(([,t])=>t[0]>1).map(([g,t])=>[g,dif(t)])),groups:total,opponents:opp,series,milestones}}
+// PT 3.2: casa/fora, pontos esperados e piores confrontos.
+function situacao(d){
+ if(!d.venues)return'';const gs=grupos(d),lugar={H:'Em casa',A:'Fora'},vv=d.venue_versus||{},vx=d.versus_expected||{};
+ const linhas=Object.keys(lugar).filter(v=>d.venues[v]).map(v=>`<tr><td>${lugar[v]}</td>${gs.map(g=>{const t=d.venues[v][g],x=vv[v]?.[g];return`<td>${f(pj(t))}${x?`<br><span class="muted">${sg(x.difference)} ± ${f(x.margin)}</span>`:''}</td>`}).join('')}</tr>`).join('');
+ const xp=`<tr><td>Pontos esperados</td>${gs.map(g=>`<td>${f(px(d.groups[g]))}${vx[g]?`<br><span class="muted">${sg(vx[g].difference)} ± ${f(vx[g].margin)}</span>`:''}</td>`).join('')}</tr>`;
+ const nota=d.robust&&Object.keys(d.robust).length?`<tr><td>Nota geral</td>${gs.map(g=>`<td>${f(d.robust[g]?.score)}<br><span class="muted">piores: ${esc(d.robust[g]?.worst.join(' e '))}</span></td>`).join('')}</tr>`:'';
+ let dica='';if(gs.length>1){const troca=['H','A'].map(v=>{const ok=gs.filter(g=>g!=='A'&&vv[v]?.[g]&&vv[v][g].difference>vv[v][g].margin).sort((a,b)=>vv[v][b].difference-vv[v][a].difference)[0];return ok&&`${lugar[v].toLowerCase()}, ${esc(nome(d,ok))}`}).filter(Boolean);
+  dica=`<p class="muted">${troca.length?`Melhor que a referência, com diferença comprovada: ${troca.join('; ')}. Confirme em sementes novas antes de adotar.`:'Nenhuma tática provou ser melhor que a referência só em casa ou só fora, então ainda não há motivo para um plano B por mando.'}</p>`}
+ return`<div class="card scroll"><h2>Casa, fora e regularidade</h2><table><tr><th></th>${gs.map(g=>`<th><i class="dot" style="background:${COR[g]}"></i>${esc(nome(d,g))}</th>`).join('')}</tr>${linhas}${xp}${nota}</table>${dica}<p class="muted">Em cinza, a diferença para a referência. Pontos esperados: quanto as chances criadas e cedidas renderiam em média. Nota geral: 88% dos pontos por jogo mais 12% dos dois piores adversários.</p></div>`}
 function varias(d){
  const gs=grupos(d),vs=d.versus||{},ordem=[...gs].sort((a,b)=>pj(d.groups[b])-pj(d.groups[a])),chave=g=>`<i class="dot" style="background:${COR[g]}"></i>`;
- return`<div class="card scroll"><h2>Placar das ${gs.length} táticas</h2><table><tr><th>Tática</th><th>Pontos por jogo</th><th>Vitórias</th><th>Gols feitos</th><th>Gols sofridos</th><th>Jogos</th><th>Diferença para ${esc(nome(d,'A'))}</th></tr>${ordem.map(g=>{const t=d.groups[g];return`<tr><td>${chave(g)}${esc(nome(d,g))}</td><td><b>${f(pj(t))}</b></td><td>${pct(t,'w')}</td><td>${f(t.gf/t.n)}</td><td>${f(t.ga/t.n)}</td><td>${t.n}</td><td>${g==='A'?'–':vs[g]?`${sg(vs[g].difference)} ± ${f(vs[g].margin)}`:'–'}</td></tr>`}).join('')}</table></div>
+ return`<div class="card scroll"><h2>Placar das ${gs.length} táticas</h2><table><tr><th>Tática</th><th>Pontos por jogo</th><th>Pontos esperados</th><th>Nota geral</th><th>Vitórias</th><th>Gols feitos</th><th>Gols sofridos</th><th>Jogos</th><th>Diferença para ${esc(nome(d,'A'))}</th></tr>${ordem.map(g=>{const t=d.groups[g];return`<tr><td>${chave(g)}${esc(nome(d,g))}</td><td><b>${f(pj(t))}</b></td><td>${f(px(t))}</td><td>${f(d.robust?.[g]?.score)}</td><td>${pct(t,'w')}</td><td>${f(t.gf/t.n)}</td><td>${f(t.ga/t.n)}</td><td>${t.n}</td><td>${g==='A'?'–':vs[g]?`${sg(vs[g].difference)} ± ${f(vs[g].margin)}`:'–'}</td></tr>`}).join('')}</table></div>
  <div class="card"><h2>Pontos por jogo, acumulado</h2>${chart(d)}</div>
- <div class="card scroll"><h2>Pontos por adversário</h2><table><tr><th>Adversário</th>${gs.map(g=>`<th>${chave(g)}${esc(nome(d,g))}</th>`).join('')}</tr>${Object.entries(d.opponents).map(([o,x])=>`<tr><td>${esc(o)}</td>${gs.map(g=>`<td>${f(pj(x[g]))}</td>`).join('')}</tr>`).join('')}</table></div>`}
+ <div class="card scroll"><h2>Pontos por adversário</h2><table><tr><th>Adversário</th>${gs.map(g=>`<th>${chave(g)}${esc(nome(d,g))}</th>`).join('')}</tr>${Object.entries(d.opponents).map(([o,x])=>`<tr><td>${esc(o)}</td>${gs.map(g=>`<td>${f(pj(x[g]))}</td>`).join('')}</tr>`).join('')}</table></div>${situacao(d)}`}
 function draw(d){
  const run=['queued','running'].includes(d.status);
  $('#name').textContent=d.name||'Experimento '+d.id;document.title=`${d.completed}/${d.total} · Ao vivo`;
@@ -75,7 +84,7 @@ function draw(d){
  $('#eta').textContent=run?(d.completed?`${f(d.matches_per_minute,0)} jogos/min · faltam cerca de ${Math.max(1,Math.round((d.eta_seconds||0)/60))} min`:'Preparando os times…'):'';
  const e=d.early_stop,h=e?.history||[],last=h[h.length-1],v=$('#verdict');v.hidden=!e&&!d.error;
  if(d.error)v.textContent='Erro: '+d.error;
- else if(e){const t=e.stopped,txt={better:'a tática nova é melhor que a referência, com diferença comprovada',worse:'a tática nova é pior que a referência, com diferença comprovada',futile:'a tática nova não tem mais chance real de provar que supera a referência'};
+ else if(e){const t=e.stopped,txt={better:'a tática nova é melhor que a referência, com diferença comprovada',worse:'a tática nova é pior que a referência, com diferença comprovada',worse_expected:'a tática nova cria e cede chances de um time que pontua menos que a referência (pontos esperados), então foi descartada',futile:'a tática nova não tem mais chance real de provar que supera a referência'};
   v.textContent=t?`Parou cedo, com ${t.games} jogos conferidos dos ${t.planned_total} previstos: ${txt[t.verdict]}.`:!run&&last?(last.verdict?`Fim de todos os jogos: ${txt[last.verdict]}.`:'Fim de todos os jogos: sem diferença comprovada entre as duas.'):last?`Parada antecipada ligada. Última checagem com ${last.games} jogos: ainda não dá para decidir.`:'Parada antecipada ligada. A primeira checagem ainda não aconteceu.'}
  if(!d.supported){$('#body').innerHTML='<div class="card">Este tipo de experimento mostra só o progresso aqui. Os detalhes ficam na tela de resultados do Lab.</div>';return}
  if(!d.series.length){$('#body').innerHTML='<div class="card">Esperando o primeiro jogo terminar.</div>';return}
@@ -85,7 +94,7 @@ function draw(d){
  $('#body').innerHTML=`<div class="kpis">${kpi(nB,B,'')}${A?kpi(nA,A,'a')+`<div class="card">Diferença (nova − referência)<b>${sg(end.difference)}</b><span class="muted">pontos por jogo, margem de ± ${f(end.margin)}</span></div>`:''}</div>
  <div class="card"><h2>Pontos por jogo, acumulado</h2>${chart(d)}</div>
  ${d.milestones.length?`<div class="card scroll"><h2>A cada 300 jogos</h2><table><tr><th>Jogos</th><th>${nB}</th>${A?`<th>${nA}</th><th>Diferença</th><th>Margem</th>`:''}</tr>${d.milestones.map(m=>`<tr><td>${m.games}</td><td>${f(m.B)}</td>${A?`<td>${f(m.A)}</td><td>${sg(m.difference)}</td><td>± ${f(m.margin)}</td>`:''}</tr>`).join('')}</table></div>`:''}
- <div class="card scroll"><h2>Por adversário</h2><table><tr><th>Adversário</th><th>${nB}: pontos</th><th>vitórias</th>${A?`<th>${nA}: pontos</th><th>vitórias</th>`:''}</tr>${Object.entries(d.opponents).map(([o,g])=>`<tr><td>${esc(o)}</td><td>${f(pj(g.B))}</td><td>${pct(g.B,'w')}</td>${A?`<td>${f(pj(g.A))}</td><td>${pct(g.A,'w')}</td>`:''}</tr>`).join('')}</table></div>`;dica()}
+ <div class="card scroll"><h2>Por adversário</h2><table><tr><th>Adversário</th><th>${nB}: pontos</th><th>vitórias</th>${A?`<th>${nA}: pontos</th><th>vitórias</th>`:''}</tr>${Object.entries(d.opponents).map(([o,g])=>`<tr><td>${esc(o)}</td><td>${f(pj(g.B))}</td><td>${pct(g.B,'w')}</td>${A?`<td>${f(pj(g.A))}</td><td>${pct(g.A,'w')}</td>`:''}</tr>`).join('')}</table></div>${situacao(d)}`;dica()}
 let reserva='';
 async function busca(){
  const lista=async()=>{const js=await(await fetch('/api/jobs?brief=1')).json(),viva=j=>['queued','running'].includes(j.status);return wanted||js.sort((a,b)=>viva(b)-viva(a)||b.created-a.created)[0]?.id};

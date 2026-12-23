@@ -56,6 +56,7 @@ EXECUTION_EXPERIMENT_DLLS = {
     '4781439443abfb4b8197de03f1bed5b76063c862d014cfe01c5f54d83c9875ee',
     '814f0190ea241710e0780bbff6589cc8137e6837c48cc25f868b1b676008242a',
     'c986c4696bd672d0e78491d51fd5fb141268cfabc5fc13256879e54a1b2d95d4',
+    '56f41570fc37ef339e31fa95646b5247c1c3d7fe2aea69f701a43d17783eb0e5',
 }
 EXECUTION_COMPONENTS = ('understanding', 'buy_in', 'opposition', 'ability')
 
@@ -66,7 +67,7 @@ def event_telemetry_requested(data,event_details,allowed=True):
     if requested and (not allowed or not event_details):
         raise ValueError('逐事件导出仅用于完整整场比赛')
     if requested and ENGINE_DLL_SHA256 not in TELEMETRY_DLLS:
-        raise ValueError('逐事件导出目前仅支持已验证的 Steam FM27 27.1.1 和 27.2.0 构建')
+        raise ValueError('逐事件导出目前仅支持已验证的 Steam FM27 27.1.1、27.2.0 和 27.2.1 构建')
     return requested
 
 
@@ -466,6 +467,8 @@ LOCK=threading.RLock();JOBS={};POOL=ThreadPoolExecutor(max_workers=1)
 IMPORT_LOCK=threading.RLock()
 import desktop_save_mode
 import desktop_test_rounds
+import desktop_season
+import desktop_ideal_squad
 import sys
 SAVE_LIBRARY=desktop_save_mode.SaveLibrary(sys.modules[__name__])
 
@@ -526,9 +529,15 @@ def create_save_job(data):
     # PT 5T: 'extras' leva mais taticas (C, D, E...) para o mesmo teste; sem ele tudo segue igual ao original.
     extras=data.get('extras') or []
     if not isinstance(extras,list) or len(extras)>MAX_EXTRA_TACTICS:raise ValueError(f'extras aceita no maximo {MAX_EXTRA_TACTICS} taticas')
+    extras=copy.deepcopy(extras)
     if extras and reference is None:raise ValueError('extras exige a tatica de referencia (A)')
     if extras and data.get('two_rounds'):raise ValueError('extras nao funciona com o teste em duas rodadas')
     if extras and data.get('early_stop'):raise ValueError('extras nao funciona com a parada antecipada')
+    # PT 3.2: as extras jogam nas mesmas condições (importância e execução) da tática B.
+    for item in extras:
+        for key in ('match_importance','experimental_execution'):
+            item.pop(key,None)
+            if key in scenario:item[key]=copy.deepcopy(scenario[key])
     groups=([('A',reference)] if reference else [])+[('B',scenario)]+[(chr(67+i),validate_scenario(item)) for i,item in enumerate(extras)]
     if any(enabled_pool(item) for _,item in groups):raise ValueError('随机客队战术池仅支持自由推演，存档对战不可用')
     own=integer(data.get('club_uid'),0,0xffffffff,'己方球队')
@@ -590,6 +599,12 @@ def create_save_job(data):
                 opponent=valid.get(choice['key'])
                 if not opponent or not opponent.get('available'): raise ValueError('对手方案未核实')
                 team=SAVE_LIBRARY.opponent_team(data['save_id'],opponent.get('fixture_key',opponent['key']),opponent['side'],scenario['teams'][0])
+                # PT 3.2: com elenco ideal, o mesmo jogador não pode atuar pelos dois lados.
+                rivals={p.get('source_uid') for p in team['players'][:team.get('roster_size',len(team['players']))]}-{None}
+                for _,own_side in groups:
+                    own_team=own_side['teams'][0]
+                    twice=[p['name'] for p in own_team['players'][:own_team.get('roster_size',len(own_team['players']))] if p.get('source_uid') in rivals]
+                    if twice:raise ValueError(f"{', '.join(twice[:3])} está no seu time e também no {opponent['name']}. Monte o elenco ideal de novo com estes adversários marcados")
                 opponent={**opponent,'match_roster_count':team.get('roster_size',len(team['players'])),'cache_roster_count':team.get('roster_size',len(team['players']))}
                 for venue in ['H','A']:
                     for group,source in groups:
@@ -1294,7 +1309,7 @@ class TacticsApi:
         path=urlparse(self.path).path
         if path=='/api/desktop-idle':
             with LOCK:
-                idle = not (SAVE_LIBRARY.active or SAVE_LIBRARY.real_active or
+                idle = not (desktop_season.active() or SAVE_LIBRARY.active or SAVE_LIBRARY.real_active or
                             any(j['status'] in ('queued','running') or '_runner' in j for j in JOBS.values()))
                 return self.send({'idle':idle})
         if path=='/api/desktop-presence':return self.send(DESKTOP_PRESENCE.status())
@@ -1302,7 +1317,7 @@ class TacticsApi:
         if path=='/api/catalog':return self.send(CATALOG)
         if path=='/api/defaults':return self.send(DEFAULT)
         if path=='/api/phase-defaults':return self.send(phase_inputs.pack(DEFAULT,CATALOG))
-        if path=='/api/status':return self.send({'engine':'original_native','engine_compatibility':ENGINE_COMPATIBILITY,'server_pid':os.getpid(),'application_version':'v1211','event_telemetry_available':ENGINE_DLL_SHA256 in TELEMETRY_DLLS,'execution_available':execution_available(),'fmf_version_validation':'original_game_reader','fixture_me_version':'26.8.0.0','independent':True,'team_groups':len(GROUPS),'team_options':sum(len(g['options'])for g in GROUPS.values()),'player_groups':17,'roles':79,'batch':{'max_matches_per_variant':10000,**worker_limits(),'isolation':'bounded_reused_native_sessions','jobs_per_native_session':None,'session_policy':'remaining_batch_lane_when_supported','postprocess_workers':2,'whole_match_automatic_retries':0}})
+        if path=='/api/status':return self.send({'engine':'original_native','engine_compatibility':ENGINE_COMPATIBILITY,'server_pid':os.getpid(),'application_version':'v1216','event_telemetry_available':ENGINE_DLL_SHA256 in TELEMETRY_DLLS,'execution_available':execution_available(),'fmf_version_validation':'original_game_reader','fixture_me_version':'26.8.0.0','independent':True,'team_groups':len(GROUPS),'team_options':sum(len(g['options'])for g in GROUPS.values()),'player_groups':17,'roles':79,'batch':{'max_matches_per_variant':10000,**worker_limits(),'isolation':'bounded_reused_native_sessions','jobs_per_native_session':None,'session_policy':'remaining_batch_lane_when_supported','postprocess_workers':2,'whole_match_automatic_retries':0}})
         if path=='/api/save/status':
             query=parse_qs(urlparse(self.path).query)
             try: return self.send(SAVE_LIBRARY.status(query.get('id',[None])[0]))
@@ -1313,6 +1328,9 @@ class TacticsApi:
                 with IMPORT_LOCK:
                     return self.send(SAVE_LIBRARY.league_catalog(query.get('id',[None])[0]))
             except (ValueError,OSError) as error: return self.send({'error':str(error)},400)
+        if path=='/api/season':
+            query=parse_qs(urlparse(self.path).query)
+            return self.send(desktop_season.status(RUNS.parent,query.get('id',[None])[0]))
         if path=='/api/jobs':
             brief = parse_qs(urlparse(self.path).query).get('brief') == ['1']
             # PT 2.1: encode under the lock instead of deep-copying every job.
@@ -1352,7 +1370,8 @@ class TacticsApi:
                 if len(parts)==4:job=JOBS.get(parts[2])
                 else:job=max(JOBS.values(),key=lambda j:(j.get('status')in('queued','running'),j.get('created')or 0),default=None)
                 if not job:return self.send({'error':'Nenhum experimento encontrado'},404)
-                runs=[{'variant':r['variant'],'seed':r['seed'],'sequence':r['sequence'],'score':list(r['result']['score'])}
+                runs=[{'variant':r['variant'],'seed':r['seed'],'sequence':r['sequence'],'score':list(r['result']['score']),
+                       'xg':desktop_early_stop.run_xg(r,0)}
                       for r in job['runs']] if job.get('experiment_type')=='save_opponents' else []
                 view={k:copy.deepcopy(v) if k in('early_stop','schedule') else v for k,v in job.items() if k not in('runs','_runner')}
             return self.send(desktop_early_stop.live(view,runs))
@@ -1398,7 +1417,17 @@ class TacticsApi:
 
     def post(self, data):
         try:
+            import desktop_season
             path=urlparse(self.path).path
+            if path=='/api/season/start':
+                with IMPORT_LOCK,LOCK:
+                    require_league_idle('começar a temporada')
+                    return self.send(desktop_season.start(sys.modules[__name__],data),202)
+            if path=='/api/season/cancel':return self.send(desktop_season.cancel())
+            if path=='/api/ideal-squad':return self.send(desktop_ideal_squad.build(SAVE_LIBRARY,data))
+            if desktop_season.active() and (path.startswith(('/api/run','/api/import-','/api/export-','/api/save/real-','/api/pool/'))
+                    or path in ('/api/save/run','/api/save/import','/api/save/load','/api/save/opponents','/api/resume','/api/jobs/retest','/api/engine/select')):
+                return self.send({'error':'Há uma simulação de temporada rodando. Espere terminar ou cancele em Temporada.'},409)
             retest_fixture = None
             retest_source = None
             if path=='/api/jobs/retest':
@@ -1680,6 +1709,7 @@ class TacticsApi:
 
 def request_size_limit(target):
     return 8000000 if urlparse(target).path in (
+        '/api/save/run', '/api/season/start', '/api/ideal-squad',
         '/api/import-fmf', '/api/pool/import-fmf', '/api/save/league-pool', '/api/run-attribute-screen', '/api/run-tactical-screen', '/api/tactical-screen/estimate') else 1500000
 
 
@@ -1690,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
         'desktop.js', 'desktop.css', 'app.js', 'advanced.js', 'setpieces.js',
         'batch.js', 'style.css', 'save-mode.js', 'save-mode.css', 'engine-settings.js',
         'squad-editor.js', 'tactic-pool.js', 'tactic-library.js', 'i18n.js', 'i18n-en.js',
-        'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'manual.html', 'ao-vivo.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
+        'desktop-transport.js', 'league-testing.js', 'i18n-pt.js', 'pt-extras.js', 'temporada.html', 'manual.html', 'ao-vivo.html', 'player-display.js', 'attribute-analysis.js', 'tactical-analysis.js',
         'experiment-results.js',
     }
 

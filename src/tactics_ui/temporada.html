@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Temporada · FM27 Tactics Lab PT</title>
+<style>
+:root{--ink:#1a2925;--muted:#5d6d65;--line:#dfe6df;--paper:#f5f7f2;--card:#fff;--green:#1b654b;--red:#a93226}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 20px 48px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 12px}
+.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin-top:16px}.kpis .card{margin:0}.kpis b{display:block;font-size:30px;line-height:1.25}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px 8px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{font-weight:600;color:var(--muted);font-size:13px}
+.scroll{overflow-x:auto}.jogos{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.jogo{border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:13px}.v{border-color:var(--green)}.d{border-color:var(--red)}
+button{font:inherit;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer;margin-top:12px}pre{white-space:pre-wrap;font-size:13px}summary{cursor:pointer}
+</style></head><body><main><h1 id="titulo">Temporada</h1><div id="estado" class="muted" role="status">Carregando…</div><button id="cancelar" hidden>Cancelar simulação</button><div id="corpo"></div></main>
+<script src="/i18n-pt.js"></script><script>
+'use strict';
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f=(v,d=1)=>Number(v).toFixed(d).replace('.',','),mais=v=>(v>0?'+':'')+f(v),id=new URLSearchParams(location.search).get('id');
+const pt=t=>{let r=String(t||'');for(const [a,b] of Object.entries(window.FM27Portuguese||{}).filter(([a])=>a.length>7).sort((a,b)=>b[0].length-a[0].length))r=r.split(a).join(b);return r};
+const nomes={running:'Rodando',complete:'Concluída',error:'Parou com erro',cancelled:'Cancelada',interrupted:'Interrompida'},fila={queued:'na fila',running:'rodando',complete:'pronta',error:'erro',cancelled:'cancelada'};
+const margem=x=>x.margin==null?' (margem a partir de 3 temporadas)':` ± ${f(x.margin)}`;
+let abertos=new Set();
+function desenha(d){
+ if(d.status==='none'){$('#estado').textContent='Nenhuma temporada simulada ainda. Comece pelo botão Temporada, na tela principal do Lab.';return}
+ const sims=d.simulations,feitos=sims.reduce((n,s)=>n+(s.summary?.games||0),0),porTemp=sims.find(s=>s.planned)?.planned,total=porTemp?porTemp*sims.length:null;
+ $('#titulo').textContent=`Temporada · ${d.club}`;
+ $('#estado').textContent=`${nomes[d.status]||d.status} · ${feitos}${total?' de '+total:''} jogos · ${d.remaining?'só os jogos que faltam':'temporada inteira'}`;
+ $('#cancelar').hidden=d.status!=='running';
+ const rotulo=g=>g==='AB'?`${esc(d.tactics.A)} + plano B ${esc(d.rule_label)}`:`Só ${esc(d.tactics.A)}`,ja=sims.find(s=>s.already)?.already;
+ let o='';
+ const m=d.averages;
+ if(Object.keys(m).length){
+  o+=`<div class="kpis">${Object.entries(m).map(([g,x])=>`<div class="card">${rotulo(g)}<b>${f(x.points.mean+(ja?.points||0))}</b><span class="muted">pontos no fim da liga${margem(x.points)}<br>${f(x.wins.mean)} V, ${f(x.draws.mean)} E, ${f(x.losses.mean)} D · gols ${f(x.gf.mean)} a ${f(x.ga.mean)}<br>média de ${x.points.n} temporada(s)</span></div>`).join('')}
+  ${d.gain?`<div class="card">Ganho com o plano B<b>${mais(d.gain.mean)}</b><span class="muted">pontos por temporada${margem(d.gain)}<br>${d.gain.margin!=null&&Math.abs(d.gain.mean)>d.gain.margin?(d.gain.mean>0?'O plano B ajuda, com diferença comprovada.':'O plano B atrapalha, com diferença comprovada.'):'Ainda não dá para dizer se ajuda. Rode mais temporadas.'}</span></div>`:''}</div>`;
+  if(ja?.played)o+=`<p class="muted">Os pontos no fim já somam os ${ja.points} que o time tem em ${ja.played} jogos no save. V, E, D e gols são só dos jogos simulados.</p>`;
+ }
+ const erros=sims.filter(s=>s.error);
+ if(erros.length)o+=`<div class="card"><h2>O que deu errado</h2><pre>${esc(pt(erros[0].error))}</pre></div>`;
+ o+=`<div class="card scroll"><h2>Cada temporada</h2><table><tr><th>Temporada</th><th>Situação</th><th>Jogos</th><th>Pontos</th><th>V / E / D</th><th>Gols</th><th>xG</th><th>Lesões</th><th>Suspensões</th><th>Rodízios</th><th>Jogos no plano B</th></tr>${sims.map(s=>{const r=s.summary;return`<tr><td>${s.number} · ${s.group==='AB'?'com plano B':'só plano A'}</td><td>${fila[s.status]||s.status}</td>${r?`<td>${r.games}${s.planned?' / '+s.planned:''}</td><td><b>${r.points}</b></td><td>${r.wins} / ${r.draws} / ${r.losses}</td><td>${r.gf} a ${r.ga}</td><td>${f(r.xg)} a ${f(r.xga)}</td><td>${r.injuries}</td><td>${r.suspended}</td><td>${r.rotations}</td><td>${s.group==='AB'?`${r.plan_b_games} (${r.plan_b_points} pts)`:'–'}</td>`:'<td colspan="9">–</td>'}</tr>`}).join('')}</table></div>`;
+ o+=sims.filter(s=>s.summary?.games).map(s=>`<details class="card" data-n="${s.name}" ${abertos.has(s.name)?'open':''}><summary>Jogos da temporada ${s.number}, ${s.group==='AB'?'com plano B':'só plano A'}</summary><div class="jogos">${s.summary.fixtures.map(j=>`<span class="jogo ${j.score[0]>j.score[1]?'v':j.score[0]<j.score[1]?'d':''}">${j.date.split('-').reverse().slice(0,2).join('/')} ${j.away?'fora':'casa'} ${esc(j.opponent)} ${j.score[0]} x ${j.score[1]}${j.plan==='B'?' · B':''}</span>`).join('')}</div></details>`).join('');
+ $('#corpo').innerHTML=o;document.querySelectorAll('[data-n]').forEach(e=>e.ontoggle=()=>e.open?abertos.add(e.dataset.n):abertos.delete(e.dataset.n));
+}
+$('#cancelar').onclick=async()=>{await fetch('/api/season/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});tick()};
+let timer;async function tick(){clearTimeout(timer);let espera=4000;try{const r=await fetch('/api/season'+(id?'?id='+encodeURIComponent(id):'')),d=await r.json();desenha(d);if(d.status!=='running')espera=15000}catch(e){$('#estado').textContent='Sem resposta do Lab: '+e.message}timer=setTimeout(tick,espera)}
+tick();
+</script></body></html>
